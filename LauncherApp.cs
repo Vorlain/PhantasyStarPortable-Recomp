@@ -500,8 +500,8 @@ namespace PhantasyStarLauncher {
             btnSaveSet.Click += (s, e) => { SaveCfg(); statusTxt.Text = "All graphics, audio & keybind settings saved."; };
             btnSaveOn.Click += (s, e) => { SaveCfg(); statusTxt.Text = "Online / LAN settings saved."; };
             btnOpenMods.Click += (s, e) => { string p = System.IO.Path.Combine(selectedGame == 1 ? cfg["psp1_dir"] : cfg["psp2_dir"], @"port\build\Release\plugins"); Directory.CreateDirectory(p); Process.Start("explorer.exe", p); };
-            btnBrIso.Click += (s, e) => { var d = new OpenFileDialog { Filter = "PSP ISO (*.iso)|*.iso|All Files (*.*)|*.*", InitialDirectory = BaseDir }; if (d.ShowDialog() == true) { tbBldIso.Text = d.FileName; SaveCfg(); RefreshBuildChecks(); } };
-            btnBrEb.Click += (s, e) => { var d = new OpenFileDialog { Filter = "ELF / BIN (*.bin;*.elf)|*.bin;*.elf|All Files (*.*)|*.*", InitialDirectory = BaseDir }; if (d.ShowDialog() == true) { tbBldEb.Text = d.FileName; SaveCfg(); RefreshBuildChecks(); } };
+            btnBrIso.Click += (s, e) => { var d = new Microsoft.Win32.OpenFileDialog { Filter = "PSP ISO (*.iso)|*.iso|All Files (*.*)|*.*", InitialDirectory = BaseDir }; if (d.ShowDialog() == true) { tbBldIso.Text = d.FileName; SaveCfg(); RefreshBuildChecks(); } };
+            btnBrEb.Click += (s, e) => { var d = new Microsoft.Win32.OpenFileDialog { Filter = "ELF / BIN (*.bin;*.elf)|*.bin;*.elf|All Files (*.*)|*.*", InitialDirectory = BaseDir }; if (d.ShowDialog() == true) { tbBldEb.Text = d.FileName; SaveCfg(); RefreshBuildChecks(); } };
 
             btnBuildNow.Click += async (s, e) => {
                 SaveCfg();
