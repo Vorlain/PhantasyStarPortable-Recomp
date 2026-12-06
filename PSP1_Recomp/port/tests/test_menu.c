@@ -930,3 +930,13 @@ int main(void) {
     printf("test_menu: %d checks, %d failed\n", g_run, g_fail);
     return g_fail ? 1 : 0;
 }
+
+#include "../host/adhoc_link.h"
+int adhoc_link_get_party(int *mode_out, char *addr_out, size_t addr_cap, int *port_out,
+                         adhoc_party_member *out, int max_out) {
+    (void)out; (void)max_out;
+    if (mode_out) *mode_out = 0;
+    if (addr_out && addr_cap) addr_out[0] = 0;
+    if (port_out) *port_out = 27321;
+    return 0;
+}

@@ -1,4 +1,4 @@
-﻿__declspec(dllexport) unsigned long NvOptimusEnablement = 0x00000001;
+__declspec(dllexport) unsigned long NvOptimusEnablement = 0x00000001;
 /* psp2i â€” host for the recompiled Phantasy Star Portable 2 Infinity
  * (NPJH50332) module `psu`.
  *
@@ -83,6 +83,7 @@
 #include "h264_openh264.h"
 #include "framerate.h"
 #include "menu.h"
+#include "retro_achievements.h"
 #include "font_win.h"
 #include "web_overlay.h"
 #include "adhoc_link.h"
@@ -162,6 +163,7 @@ void ring_arm(void);
 int  d3d11_init(void);
 void d3d11_report(FILE *out);
 int  d3d11_present(uint32_t addr, uint32_t stride, int fmt, uint32_t *out, int w, int h);
+int  d3d11_show_hd(HWND wnd, uint32_t addr, uint32_t stride, int fmt, const uint32_t *rgba, const uint32_t *layer, int w, int h, int x, int y, int vw, int vh, int cw, int ch);
 #endif
 #include "gl_ge.h"
 #include "modelx.h"
@@ -902,6 +904,7 @@ static void draw_overlay_into(menu_image *im) {
     menu_draw(&g_menu, &img, framerate_game_fps(), g_menu_key_name);
     jp_draw(&g_jp, &img);
     cp_draw(&g_cp, &img);
+    ra_draw_toast(&img);
     if (g_spot_inside && !g_cp.open && !g_jp.open && !g_menu.open) {   /* debug Revised: the test spot's hint */
         const char *h = "CIRCLE / ENTER: TELEPORT TO TEST LOAD";
         const int x = (SCREEN_W - menu_text_width(h)) / 2, y = SCREEN_H - 40;
@@ -1093,7 +1096,7 @@ static void game_msg(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 #ifndef PSP2I_PROD                                     /* test keys: not in the community build */
         if (wp == VK_F12 && first) g_dump_key = 1;
         if (wp == VK_F9 && first && g_menu_vk != VK_F9) { functrace_toggle(); return; }   /* function-activity recorder */
-        if (wp == VK_F7 && first && g_menu_vk != VK_F7) { rateaudit_start(); return; }    /* frame-rate audit */
+        if (wp == VK_F7 && first && g_menu_vk != VK_F7) { rateaudit_start(); return; }
         if (wp == VK_F6 && first && g_menu_vk != VK_F6) { rateaudit_start_press(); return; }   /* press audit */
         if (wp == VK_F8 && first && g_menu_vk != VK_F8) {                                      /* profile window */
             g_prof_keyed = 1;
@@ -1457,6 +1460,7 @@ static int window_show(void) {
         gl_platform_swap();
         return 0;
     }
+    if (g_renderer == REN_D3D11 && g_wnd) { RECT rc; GetClientRect(g_wnd, &rc); if (rc.right > 0 && rc.bottom > 0) { int x, y, w, h; present_fit(rc.right, rc.bottom, SCREEN_W, SCREEN_H, &x, &y, &w, &h); static uint32_t layer[SCREEN_W * SCREEN_H]; memset(layer, 0, sizeof layer); menu_image li = { layer, SCREEN_W, SCREEN_H, 1 }; draw_overlay_into(&li); uint32_t addr, stride, fmt; psp_display_get(&addr, &stride, &fmt); if (addr && d3d11_show_hd(g_wnd, addr, stride, (int)fmt, g_rgba, layer, SCREEN_W, SCREEN_H, x, y, w, h, rc.right, rc.bottom)) return 0; } }
     return present_active() ? present_frame(g_rgba, SCREEN_W, SCREEN_H) : -1;
 }
 
@@ -1885,7 +1889,8 @@ static int  g_last_windowed = RES_DEFAULT;  /* where Alt+Enter returns from full
 
 static int g_res_saved = RES_DEFAULT;       /* what psp2i_display.ini holds */
 static int g_ren_saved = REN_D3D11;
-static int g_rscale_saved = RS_NATIVE;      /* RENDER SCALE (render_scale=; used from the next start) */
+static int g_rscale_saved = RS_NATIVE;
+static int g_rscale_arg = -1;      /* RENDER SCALE (render_scale=; used from the next start) */
 static int g_fps_saved;                     /* FRAME RATE (frame_rate=; 0 = none saved): the start's, unless --fps */
 static int g_vol_saved[VOL_N] = { VOL_STEPS, VOL_STEPS, VOL_STEPS };
 static int g_att_saved = ATT_DEFAULT;
@@ -2164,6 +2169,7 @@ static void menu_step(void) {
     }
 #endif
 
+    ra_update(psp_mem.ram, PSP_RAM_SIZE);
     const int fx = menu_update(&g_menu, held, latched);
     if (fx & MFX_FPS_CHANGED) {
         fps_choose(g_menu.fps);
@@ -2230,7 +2236,12 @@ static void menu_step(void) {
         snprintf(g_menu.model_note, sizeof g_menu.model_note, "WORKING...");
         modelx_extract(dir, g_menu.model_note, sizeof g_menu.model_note);
     }
-    if (fx & MFX_QUIT) {
+    if (fx & MFX_CHANGE_GAME) {
+#ifdef _WIN32
+        ShellExecuteA(NULL, "open", "D:\\Games\\Phantasy Star\\Phantasy Star Portable Launcher.exe", "--fullscreen", "D:\\Games\\Phantasy Star", SW_SHOWNORMAL);
+#endif
+    }
+    if (fx & (MFX_QUIT | MFX_CHANGE_GAME)) {
         /* QUIT GAME: gone at once and silent; the game stops at its next
          * check, the report and the profile are written in full out of sight
          * (no time limit, unlike closing the window), then the process ends
@@ -4029,6 +4040,7 @@ int main(int argc, char **argv) {
             i += 2;
         }
         else if (!strcmp(argv[i], "--renderer") && i + 1 < argc)      renderer = argv[++i];
+        else if (!strcmp(argv[i], "--render-scale") && i + 1 < argc) { const char *rs = argv[++i]; g_rscale_arg = !strncmp(rs, "1080", 4) ? RS_1080P : !strncmp(rs, "720", 3) ? RS_720P : RS_NATIVE; }
         else if (!strcmp(argv[i], "--resolution") && i + 1 < argc) {
             res_arg = menu_res_parse(argv[++i]);
             if (res_arg < 0) { fprintf(stderr, "bad --resolution %s (want e.g. 1920x1080 or fullscreen)\n", argv[i]); return 1; }
@@ -4149,6 +4161,7 @@ int main(int argc, char **argv) {
 
     snprintf(g_display_ini, sizeof g_display_ini, "%s/psp2i_display.ini", dir);
     int res = display_load();
+    if (g_rscale_arg >= 0) g_rscale_saved = g_rscale_arg;
     if (res_arg >= 0) res = res_arg;
     if (res < 0) res = RES_DEFAULT;
     if (res != RES_FULLSCREEN) g_last_windowed = res;
@@ -4159,7 +4172,7 @@ int main(int argc, char **argv) {
     if (renderer && !strcmp(renderer, "software")) g_renderer = REN_SOFTWARE;
     if (g_renderer < 0) { fprintf(stderr, "psp2i: unknown renderer '%s'; using d3d11\n", renderer); g_renderer = REN_D3D11; }
     if (g_renderer == REN_GL) {
-        g_rscale = g_rscale_saved;
+        g_rscale = RS_1080P; g_rscale_saved = RS_1080P;
         gl_ge_set_render_rows(menu_render_scale_rows(g_rscale));
         if (g_rscale != RS_NATIVE) fprintf(stderr, "gl: render scale %s (%d rows)\n", menu_render_scale_name(g_rscale), menu_render_scale_rows(g_rscale));
     }
@@ -4172,7 +4185,7 @@ int main(int argc, char **argv) {
     if (g_ge_thread_arg >= 0) g_ge_thread = g_ge_thread_arg;
     if (g_renderer == REN_GL && g_wnd) {
         g_gl_window = gl_platform_attach(g_wnd) == 0;
-        if (!g_gl_window) present_init(g_wnd);
+        if (!g_gl_window && g_renderer != REN_D3D11) present_init(g_wnd);
     }
     if (g_renderer == REN_GL && g_ge_thread) {          /* the context goes with the lists */
         gl_platform_release();
@@ -4186,7 +4199,8 @@ int main(int argc, char **argv) {
     fprintf(stderr, "renderer: %s\n", g_renderer == REN_GL ? "OpenGL" : g_renderer == REN_D3D11 ? "Direct3D 11" : "software");
     if (want_sdl == 1 || (want_sdl < 0 && !g_headless)) g_sdl_on = input_sdl_init() == 0;
     audio_init(want_audio == 1 || (want_audio < 0 && !g_headless));
-    atrac_at3_init(dir);           /* ATRAC music (psp2i_atrac.dll); silent without it */
+    atrac_at3_init(dir);
+    { extern void psp_atrac_warmup(void); psp_atrac_warmup(); }           /* ATRAC music (psp2i_atrac.dll); silent without it */
     {                              /* encrypted saves with the user's keys; plain without them */
         char kpath[1100], err[256];
         snprintf(kpath, sizeof kpath, "%s\\keys\\psp_keys.txt", dir);
@@ -4269,6 +4283,7 @@ int main(int argc, char **argv) {
     /* Saves are written plain: no savedata encryption here (an encrypted save is
      * backed up before the game writes over it; see psprecomp utility.c). */
     gamelog_init(dir);
+    ra_init(dir, 1, g_adhoc_name, "");
     psp_adhoc_set_link(adhoc_link_init(g_wnd, g_adhoc_addr, g_adhoc_port, g_adhoc_name, adhoc_chosen, gamelog_note));
     psp_adhoc_set_late_member(adhoc_late_member);
     psp_adhoc_set_join_gate(adhoc_link_join_gate);   /* a room password is asked when the joiner picks the room */
@@ -4375,5 +4390,10 @@ int main(int argc, char **argv) {
 #endif
     return rc;
 }
+
+
+
+
+
 
 

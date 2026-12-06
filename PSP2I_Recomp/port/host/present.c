@@ -136,7 +136,7 @@ int present_init(HWND wnd) {
 
     D3D11_SAMPLER_DESC smp;
     memset(&smp, 0, sizeof smp);
-    smp.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     smp.MaxLOD = D3D11_FLOAT32_MAX;
     ID3D11Device_CreateSamplerState(g_dev, &smp, &g_smp);

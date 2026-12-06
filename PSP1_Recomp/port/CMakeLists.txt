@@ -1,4 +1,4 @@
-# psp2i — Phantasy Star Portable 2 Infinity (NPJH50332), recompiled with psprecomp.
+﻿# psp2i â€” Phantasy Star Portable 2 Infinity (NPJH50332), recompiled with psprecomp.
 #
 # Builds the psprecomp runtime from the toolkit source next to this directory,
 # the generated C in gen/, and the host in host/. Regenerate gen/ with:
@@ -40,6 +40,7 @@ add_executable(psp2i
     host/duck_win.c
     host/framerate.c
     host/menu.c
+    host/retro_achievements.c
     host/camera.c
     host/gamelog.c
     host/logfile.c
@@ -240,7 +241,8 @@ endif()
 # Unit tests for the settings menu, the FPS counter and run-time frame-rate
 # switching (no game data needed): ctest -C Release, or run test_menu.
 enable_testing()
-add_executable(test_menu tests/test_menu.c host/menu.c host/framerate.c host/camera.c)
+add_executable(test_menu tests/test_menu.c host/menu.c
+    host/retro_achievements.c host/framerate.c host/camera.c)
 target_include_directories(test_menu PRIVATE host)
 target_link_libraries(test_menu PRIVATE psprecomp)
 add_test(NAME test_menu COMMAND test_menu)
@@ -318,3 +320,4 @@ if(WIN32 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tools/iso_check.c)
     target_include_directories(iso_check PRIVATE ${PSPRECOMP_DIR}/tools/allegrexrecomp)
     target_link_libraries(iso_check PRIVATE psprecomp)
 endif()
+

@@ -1,0 +1,11 @@
+{
+  "game_id": 2,
+  "achievements": [
+    {"id": 20001, "points": 5, "unlocked": 1, "title": "DUMMY TEST: CLAD-6 LINK", "desc": "Test achievement triggered via Launcher, F10, or F1 Menu", "unlocked_at": "2026-12-06 10:31"},
+    {"id": 20002, "points": 10, "unlocked": 0, "title": "LITTLE WING MERCENARY", "desc": "Boot Phantasy Star Portable 2 on Clad-6", "unlocked_at": ""},
+    {"id": 20003, "points": 15, "unlocked": 0, "title": "PHOTON CHAIN MASTER", "desc": "Enter an active mission field with your partner machinery", "unlocked_at": ""},
+    {"id": 20004, "points": 25, "unlocked": 0, "title": "SUBSPACE EXPLORER", "desc": "Complete Episode 1 Chapter 1 with S-Rank clear", "unlocked_at": ""},
+    {"id": 20005, "points": 25, "unlocked": 0, "title": "MULTI-LOBBY PIONEER", "desc": "Join or host an Online / Ad-Hoc Multi-Lobby session", "unlocked_at": ""},
+    {"id": 20006, "points": 50, "unlocked": 0, "title": "VETERAN GUARDIAN", "desc": "Reach Character Level 100 in Phantasy Star Portable 2", "unlocked_at": ""}
+  ]
+}

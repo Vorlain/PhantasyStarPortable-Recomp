@@ -80,7 +80,7 @@ typedef struct {
     ID3D11Texture2D *tex;
     ID3D11RenderTargetView *rtv;
     ID3D11ShaderResourceView *srv;
-    ID3D11Texture2D *staging;
+    ID3D11Texture2D *staging; ID3D11Texture2D *hd_tex; ID3D11RenderTargetView *hd_rtv; ID3D11ShaderResourceView *hd_srv;
     int dirty;                           /* GPU has rows newer than VRAM */
     uint32_t dy0, dy1;                   /* bounds of the dirty rows */
     uint64_t drow[8];                    /* the dirty rows themselves (h <= 512) */
@@ -94,7 +94,7 @@ typedef struct {
     int used;
     uint32_t off, w, h;
     ID3D11Texture2D *tex;
-    ID3D11DepthStencilView *dsv;
+    ID3D11DepthStencilView *dsv; ID3D11Texture2D *hd_tex; ID3D11DepthStencilView *hd_dsv;
     uint64_t last_use;
 } depth_entry;
 
@@ -113,6 +113,8 @@ static ID3D11Texture2D *g_scratch;       /* copy of a target sampled while drawn
 static ID3D11ShaderResourceView *g_scratch_srv;
 static uint32_t g_scratch_w, g_scratch_h;
 static uint64_t g_use;
+static ID3D11DepthStencilView *g_cur_hd_dsv;
+static void hd_blit_srv(ID3D11RenderTargetView *dst_rtv, ID3D11ShaderResourceView *src_srv, float u_max, float v_max, float x, float y, float w, float h, int alpha_blend);
 
 static uint64_t n_draws, n_tris, n_uploads, n_readbacks, n_tex_decodes, n_rt_tex, n_approx;
 
@@ -553,7 +555,7 @@ static void rt_upload(rt_entry *t) {
     if (t->off + bytes > VRAM_SIZE) bytes = VRAM_SIZE - t->off;
     t->synced_hash = hash_bytes(v + t->off, bytes);
     pages_set(g_pg_armed, t->off, t->off + bytes);
-    n_uploads++;
+    if (t->hd_rtv && t->srv) hd_blit_srv(t->hd_rtv, t->srv, 1.0f, 1.0f, 0, 0, (float)(t->w * 4), (float)(t->h * 4), 0); n_uploads++;
 }
 
 /* A target is its VRAM offset AND layout: PSP2i uses its back buffer as a
@@ -585,7 +587,7 @@ static rt_entry *rt_get(uint32_t off, uint32_t stride, int fmt, uint32_t rows) {
         d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &d, NULL, &t->tex))) { memset(t, 0, sizeof *t); return NULL; }
         ID3D11Device_CreateRenderTargetView(g_dev, (ID3D11Resource *)t->tex, NULL, &t->rtv);
-        ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)t->tex, NULL, &t->srv);
+        ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)t->tex, NULL, &t->srv); { D3D11_TEXTURE2D_DESC hd = d; hd.Width = t->w * 4; hd.Height = t->h * 4; if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &hd, NULL, &t->hd_tex))) { ID3D11Device_CreateRenderTargetView(g_dev, (ID3D11Resource *)t->hd_tex, NULL, &t->hd_rtv); ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)t->hd_tex, NULL, &t->hd_srv); } }
         t->used = 1;
         t->rows = rows;
         if (getenv("PSP2I_RT_TRACE"))
@@ -639,7 +641,7 @@ static depth_entry *depth_get(uint32_t off, uint32_t w, uint32_t h) {
         td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
         if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &d->tex))) return NULL;
         ID3D11Device_CreateDepthStencilView(g_dev, (ID3D11Resource *)d->tex, NULL, &d->dsv);
-        ID3D11DeviceContext_ClearDepthStencilView(g_ctx, d->dsv, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        ID3D11DeviceContext_ClearDepthStencilView(g_ctx, d->dsv, D3D11_CLEAR_DEPTH, 0.0f, 0); { D3D11_TEXTURE2D_DESC htd = td; htd.Width = w * 4; htd.Height = h * 4; if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &htd, NULL, &d->hd_tex))) { ID3D11Device_CreateDepthStencilView(g_dev, (ID3D11Resource *)d->hd_tex, NULL, &d->hd_dsv); ID3D11DeviceContext_ClearDepthStencilView(g_ctx, d->hd_dsv, D3D11_CLEAR_DEPTH, 0.0f, 0); } }
         d->off = off; d->w = w; d->h = h; d->used = 1;
     }
     d->last_use = ++g_use;
@@ -1081,7 +1083,7 @@ static void rt_xfer(rt_entry *t, rt_entry *o, uint32_t a, uint32_t b, int own) {
     ID3D11DeviceContext_PSSetShaderResources(g_ctx, 1, 1, &none);
     if (xverify()) xverify_xfer(t, o, a, b, y0, y1);
     if (own) rows_mark(t, y0, y1);
-    n_xfer++;
+    if (t->hd_rtv && o->hd_srv) hd_blit_srv(t->hd_rtv, o->hd_srv, 1.0f, 1.0f, 0, 0, (float)(t->w * 4), (float)(t->h * 4), 0); n_xfer++;
 }
 
 /* Make r's pixels the newest bytes for its whole range, for sampling:
@@ -1169,7 +1171,7 @@ static rt_entry *draw_target(const psp_gpu_state *st, ID3D11DepthStencilView **d
     ID3D11DepthStencilView *dsv = NULL;
     if (st->zb_stride && (st->ztest || (st->clear && (st->clear_which & 4)))) {
         depth_entry *d = depth_get(vram_off(st->zb_addr), t->w, t->h);
-        if (d) dsv = d->dsv;
+        if (d) { dsv = d->dsv; g_cur_hd_dsv = d->hd_dsv; } else g_cur_hd_dsv = NULL;
     }
 
     ID3D11ShaderResourceView *srv = NULL;
@@ -1186,6 +1188,80 @@ static rt_entry *draw_target(const psp_gpu_state *st, ID3D11DepthStencilView **d
 
 /* Constants, blending, target, viewport, scissor, rasterizer, depth, and
  * the pixel stage with its texture. */
+#define D3D11_HD_SCALE 4
+static void hd_draw_state(const psp_gpu_state *st, rt_entry *t, ID3D11DepthStencilView *hd_dsv, ID3D11ShaderResourceView *srv,
+                          const float uvs[2], ID3D11RasterizerState *rs) {
+    if (!t || !t->hd_rtv) return;
+    vs_consts vc = { { (float)t->w, (float)t->h, uvs[0], uvs[1] } };
+    ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)g_vcb, 0, NULL, &vc, 0, 0);
+    int approx = 0; float bf[4];
+    ID3D11BlendState *bs = blend_state(st, bf, &approx);
+    ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &t->hd_rtv, hd_dsv);
+    D3D11_VIEWPORT vp = { 0, 0, (float)(t->w * 4), (float)(t->h * 4), 0, 1 };
+    ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &vp);
+    D3D11_RECT sc = { st->sx0 * 4, st->sy0 * 4, (st->sx1 + 1) * 4, (st->sy1 + 1) * 4 };
+    ID3D11DeviceContext_RSSetScissorRects(g_ctx, 1, &sc);
+    ID3D11DeviceContext_RSSetState(g_ctx, rs);
+    ID3D11DeviceContext_OMSetBlendState(g_ctx, bs, bf, 0xFFFFFFFFu);
+    ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, depth_state(st), 0);
+    ID3D11DeviceContext_PSSetShader(g_ctx, g_ps, NULL, 0);
+    ID3D11DeviceContext_PSSetConstantBuffers(g_ctx, 1, 1, &g_pcb);
+    if (srv) {
+        ID3D11SamplerState *ss = sampler(st->tex_linear || !st->through, st->tex_clamp_u, st->tex_clamp_v);
+        ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &srv);
+        ID3D11DeviceContext_PSSetSamplers(g_ctx, 0, 1, &ss);
+    }
+}
+static ID3D11DepthStencilView *g_cur_hd_dsv;
+static void hd_blit_srv(ID3D11RenderTargetView *dst_rtv, ID3D11ShaderResourceView *src_srv,
+                        float u_max, float v_max, float x, float y, float w, float h, int alpha_blend) {
+    static ID3D11VertexShader *bvs; static ID3D11PixelShader *bps;
+    static ID3D11Buffer *bcb; static ID3D11SamplerState *bsmp;
+    static ID3D11RasterizerState *brs; static ID3D11BlendState *bbs;
+    if (!bvs) {
+        const char *src =
+            "cbuffer B : register(b0) { float4 uvmax; };\n"
+            "Texture2D t : register(t0); SamplerState s : register(s0);\n"
+            "struct V { float4 p : SV_Position; float2 uv : TEXCOORD0; };\n"
+            "V vsb(uint id : SV_VertexID) { V o; float2 uv = float2((id << 1) & 2, id & 2); o.uv = uv * uvmax.xy; o.p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
+            "float4 psb(V i) : SV_Target { float4 c = t.Sample(s, i.uv); return float4(c.bgr, c.a); }\n";
+        ID3DBlob *vb = compile_src(src, "vsb", "vs_4_0"), *pb = compile_src(src, "psb", "ps_4_0");
+        if (vb) { ID3D11Device_CreateVertexShader(g_dev, ID3D10Blob_GetBufferPointer(vb), ID3D10Blob_GetBufferSize(vb), NULL, &bvs); ID3D10Blob_Release(vb); }
+        if (pb) { ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(pb), ID3D10Blob_GetBufferSize(pb), NULL, &bps); ID3D10Blob_Release(pb); }
+        D3D11_BUFFER_DESC bd = { 16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
+        ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &bcb);
+        D3D11_SAMPLER_DESC sd; memset(&sd, 0, sizeof sd);
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; sd.MaxLOD = D3D11_FLOAT32_MAX;
+        ID3D11Device_CreateSamplerState(g_dev, &sd, &bsmp);
+        D3D11_RASTERIZER_DESC rd; memset(&rd, 0, sizeof rd);
+        rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
+        ID3D11Device_CreateRasterizerState(g_dev, &rd, &brs);
+        D3D11_BLEND_DESC bld; memset(&bld, 0, sizeof bld);
+        bld.RenderTarget[0].BlendEnable = TRUE; bld.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA; bld.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        bld.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD; bld.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE; bld.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        bld.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD; bld.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        ID3D11Device_CreateBlendState(g_dev, &bld, &bbs);
+    }
+    if (!bvs || !bps || !bcb) return;
+    float cdata[4] = { u_max, v_max, 0, 0 };
+    ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)bcb, 0, NULL, cdata, 0, 0);
+    ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &dst_rtv, NULL);
+    D3D11_VIEWPORT vp = { x, y, w, h, 0, 1 };
+    ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &vp);
+    ID3D11DeviceContext_RSSetState(g_ctx, brs);
+    ID3D11DeviceContext_OMSetBlendState(g_ctx, alpha_blend ? bbs : NULL, NULL, 0xFFFFFFFFu);
+    ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, NULL, 0);
+    ID3D11DeviceContext_IASetInputLayout(g_ctx, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(g_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(g_ctx, bvs, NULL, 0);
+    ID3D11DeviceContext_VSSetConstantBuffers(g_ctx, 0, 1, &bcb);
+    ID3D11DeviceContext_PSSetShader(g_ctx, bps, NULL, 0);
+    ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &src_srv);
+    ID3D11DeviceContext_PSSetSamplers(g_ctx, 0, 1, &bsmp);
+    ID3D11DeviceContext_Draw(g_ctx, 3, 0);
+    ID3D11ShaderResourceView *none = NULL;
+    ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &none);
+}
 static void draw_state(const psp_gpu_state *st, rt_entry *t, ID3D11DepthStencilView *dsv, ID3D11ShaderResourceView *srv,
                        const float uvs[2], ID3D11RasterizerState *rs) {
     vs_consts vc = { { (float)t->w, (float)t->h, uvs[0], uvs[1] } };
@@ -1257,7 +1333,7 @@ static int d3d_draw(const psp_gpu_state *st, const psp_gpu_vertex *v, int nverts
         if (st->blend) fprintf(stderr, "  blend %d/%d eq %d", st->bsrc, st->bdst, st->beq);
         fprintf(stderr, "  mask %06X/%02X\n", st->mask_rgb, st->mask_a);
     }
-    ID3D11DepthStencilView *dsv;
+    ID3D11DepthStencilView *dsv; ID3D11Texture2D *hd_tex; ID3D11DepthStencilView *hd_dsv;
     ID3D11ShaderResourceView *srv;
     float uvs[2];
     rt_entry *t = draw_target(st, &dsv, &srv, uvs);
@@ -1281,7 +1357,7 @@ static int d3d_draw(const psp_gpu_state *st, const psp_gpu_vertex *v, int nverts
     ID3D11DeviceContext_IASetVertexBuffers(g_ctx, 0, 1, &g_vb, &stride, &vboff);
     ID3D11DeviceContext_VSSetShader(g_ctx, g_vs, NULL, 0);
     ID3D11DeviceContext_VSSetConstantBuffers(g_ctx, 0, 1, &g_vcb);
-    ID3D11DeviceContext_Draw(g_ctx, (UINT)nverts, 0);
+    ID3D11DeviceContext_Draw(g_ctx, (UINT)nverts, 0); if (t->hd_rtv) { hd_draw_state(st, t, g_cur_hd_dsv, srv, uvs, g_rs); ID3D11DeviceContext_Draw(g_ctx, (UINT)nverts, 0); }
 
     float ymin = 1e9f, ymax = -1e9f;
     for (int i = 0; i < nverts; i++) { if (v[i].y < ymin) ymin = v[i].y; if (v[i].y > ymax) ymax = v[i].y; }
@@ -1302,7 +1378,7 @@ static int d3d_draw_tl(const psp_gpu_state *st, const psp_gpu_tl *tl) {
     if (!g_tlvs || tl->nidx <= 0) return 1;
     const UINT vb = tl->vbytes, ib = (UINT)tl->nidx * 4u;
     if (vb > TLVB_BYTES || ib > TLIB_BYTES) return 1;
-    ID3D11DepthStencilView *dsv;
+    ID3D11DepthStencilView *dsv; ID3D11Texture2D *hd_tex; ID3D11DepthStencilView *hd_dsv;
     ID3D11ShaderResourceView *srv;
     float uvs[2];
     rt_entry *t = draw_target(st, &dsv, &srv, uvs);
@@ -1648,4 +1724,118 @@ void d3d11_report(FILE *out) {
             (unsigned long long)n_present_async, (unsigned long long)n_present_vram, (unsigned long long)n_present_kept);
 }
 
+int d3d11_show_hd(HWND wnd, uint32_t addr, uint32_t stride, int fmt, const uint32_t *rgba, const uint32_t *layer, int w, int h,
+                  int x, int y, int vw, int vh, int cw, int ch) {
+    if (!g_dev || !wnd) return 0;
+    rt_entry *t = (addr & 0x0F000000u) == 0x04000000u ? rt_find(vram_off(addr), stride, fmt) : NULL;
+    if (!t && (addr & 0x0F000000u) == 0x04000000u) {
+        for (int i = 0; i < MAX_RT; i++)
+            if (g_rt[i].used && g_rt[i].off == vram_off(addr) && g_rt[i].stride == stride && g_rt[i].w >= (uint32_t)w) { t = &g_rt[i]; break; }
+    }
+    const int have_hd = (t && t->dirty && t->hd_srv && t->w >= (uint32_t)w && t->h >= (uint32_t)h);
+
+    static IDXGISwapChain *sc; static ID3D11RenderTargetView *rtv;
+    static int sc_w, sc_h;
+    static ID3D11Texture2D *ltex; static ID3D11ShaderResourceView *lsrv; static int lw, lh;
+    if (!sc) {
+        IDXGIDevice *xd = NULL; IDXGIAdapter *ad = NULL; IDXGIFactory *fac = NULL;
+        if (FAILED(ID3D11Device_QueryInterface(g_dev, &IID_IDXGIDevice, (void **)&xd)) ||
+            FAILED(IDXGIDevice_GetAdapter(xd, &ad)) ||
+            FAILED(IDXGIAdapter_GetParent(ad, &IID_IDXGIFactory, (void **)&fac))) {
+            if (xd) ID3D11Device_Release(xd); if (ad) IDXGIAdapter_Release(ad); return 0;
+        }
+        DXGI_SWAP_CHAIN_DESC sd; memset(&sd, 0, sizeof sd);
+        sd.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        sd.SampleDesc.Count = 1; sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.BufferCount = 2; sd.OutputWindow = wnd; sd.Windowed = TRUE;
+        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        if (FAILED(IDXGIFactory_CreateSwapChain(fac, (IUnknown *)g_dev, &sd, &sc))) {
+            sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD; sd.BufferCount = 1;
+            IDXGIFactory_CreateSwapChain(fac, (IUnknown *)g_dev, &sd, &sc);
+        }
+        if (sc) IDXGIFactory_MakeWindowAssociation(fac, wnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
+        IDXGIFactory_Release(fac); IDXGIAdapter_Release(ad); ID3D11Device_Release(xd);
+        if (!sc) return 0;
+    }
+    if (!rtv || sc_w != cw || sc_h != ch) {
+        if (rtv) { ID3D11RenderTargetView_Release(rtv); rtv = NULL; }
+        IDXGISwapChain_ResizeBuffers(sc, 0, (UINT)cw, (UINT)ch, DXGI_FORMAT_UNKNOWN, 0);
+        ID3D11Texture2D *back = NULL;
+        if (FAILED(IDXGISwapChain_GetBuffer(sc, 0, &IID_ID3D11Texture2D, (void **)&back))) return 0;
+        ID3D11Device_CreateRenderTargetView(g_dev, (ID3D11Resource *)back, NULL, &rtv);
+        ID3D11Texture2D_Release(back);
+        sc_w = cw; sc_h = ch;
+        if (!rtv) return 0;
+    }
+    const float black[4] = { 0, 0, 0, 1 };
+    ID3D11DeviceContext_ClearRenderTargetView(g_ctx, rtv, black);
+    if (have_hd) {
+        static ID3D11VertexShader *hvs; static ID3D11PixelShader *hps;
+        static ID3D11Buffer *hcb; static ID3D11SamplerState *hsmp; static ID3D11RasterizerState *hrs;
+        if (!hvs) {
+            const char *src =
+                "cbuffer B : register(b0) { float4 uvmax; };\n"
+                "Texture2D t : register(t0); SamplerState s : register(s0);\n"
+                "struct V { float4 p : SV_Position; float2 uv : TEXCOORD0; };\n"
+                "V vsb(uint id : SV_VertexID) { V o; float2 uv = float2((id << 1) & 2, id & 2); o.uv = uv * uvmax.xy; o.p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
+                "float4 psb(V i) : SV_Target { return float4(t.Sample(s, i.uv).rgb, 1); }\n";
+            ID3DBlob *vb = compile_src(src, "vsb", "vs_4_0"), *pb = compile_src(src, "psb", "ps_4_0");
+            if (vb) { ID3D11Device_CreateVertexShader(g_dev, ID3D10Blob_GetBufferPointer(vb), ID3D10Blob_GetBufferSize(vb), NULL, &hvs); ID3D10Blob_Release(vb); }
+            if (pb) { ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(pb), ID3D10Blob_GetBufferSize(pb), NULL, &hps); ID3D10Blob_Release(pb); }
+            D3D11_BUFFER_DESC bd = { 16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
+            ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &hcb);
+            D3D11_SAMPLER_DESC sd; memset(&sd, 0, sizeof sd);
+            sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; sd.MaxLOD = D3D11_FLOAT32_MAX;
+            ID3D11Device_CreateSamplerState(g_dev, &sd, &hsmp);
+            D3D11_RASTERIZER_DESC rd; memset(&rd, 0, sizeof rd);
+            rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
+            ID3D11Device_CreateRasterizerState(g_dev, &rd, &hrs);
+        }
+        if (hvs && hps && hcb) {
+            float cdata[4] = { (float)w / (float)t->w, (float)h / (float)t->h, 0, 0 };
+            ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)hcb, 0, NULL, cdata, 0, 0);
+            ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &rtv, NULL);
+            D3D11_VIEWPORT vp = { (float)x, (float)y, (float)vw, (float)vh, 0, 1 };
+            ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &vp);
+            ID3D11DeviceContext_RSSetState(g_ctx, hrs);
+            ID3D11DeviceContext_OMSetBlendState(g_ctx, NULL, NULL, 0xFFFFFFFFu);
+            ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, NULL, 0);
+            ID3D11DeviceContext_IASetInputLayout(g_ctx, NULL);
+            ID3D11DeviceContext_IASetPrimitiveTopology(g_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ID3D11DeviceContext_VSSetShader(g_ctx, hvs, NULL, 0);
+            ID3D11DeviceContext_VSSetConstantBuffers(g_ctx, 0, 1, &hcb);
+            ID3D11DeviceContext_PSSetShader(g_ctx, hps, NULL, 0);
+            ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &t->hd_srv);
+            ID3D11DeviceContext_PSSetSamplers(g_ctx, 0, 1, &hsmp);
+            ID3D11DeviceContext_Draw(g_ctx, 3, 0);
+            ID3D11ShaderResourceView *none = NULL;
+            ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &none);
+        }
+    }
+    const uint32_t *src2d = have_hd ? layer : rgba;
+    if (src2d) {
+        if (!ltex || lw != w || lh != h) {
+            if (lsrv) ID3D11ShaderResourceView_Release(lsrv);
+            if (ltex) ID3D11Texture2D_Release(ltex);
+            D3D11_TEXTURE2D_DESC td; memset(&td, 0, sizeof td);
+            td.Width = (UINT)w; td.Height = (UINT)h; td.MipLevels = 1; td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_DYNAMIC; td.BindFlags = D3D11_BIND_SHADER_RESOURCE; td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &ltex);
+            if (ltex) ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)ltex, NULL, &lsrv);
+            lw = w; lh = h;
+        }
+        if (ltex && lsrv) {
+            D3D11_MAPPED_SUBRESOURCE m;
+            if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)ltex, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+                for (int row = 0; row < h; row++)
+                    memcpy((uint8_t *)m.pData + (size_t)row * m.RowPitch, src2d + (size_t)row * w, (size_t)w * 4);
+                ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)ltex, 0);
+                hd_blit_srv(rtv, lsrv, 1.0f, 1.0f, (float)x, (float)y, (float)vw, (float)vh, have_hd ? 1 : 0);
+            }
+        }
+    }
+    IDXGISwapChain_Present(sc, 0, 0);
+    return 1;
+}
 #endif

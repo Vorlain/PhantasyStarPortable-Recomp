@@ -1,4 +1,4 @@
-/* Ad hoc play's link (psprecomp/adhoc.h) on Windows: one TCP connection per
+﻿/* Ad hoc play's link (psprecomp/adhoc.h) on Windows: one TCP connection per
  * player, IPv4 or IPv6. See port/ADHOC.md.
  *
  * When the game starts an ad hoc session, a small window asks Host or Join.
@@ -51,7 +51,7 @@
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "bcrypt.lib")
 
-enum { K_HELLO = 1, K_PEERS = 2, K_MSG = 3, K_AUTH = 4, K_PROOF = 5, K_OK = 6, K_PLUGINS = 7 };
+enum { K_HELLO = 1, K_PEERS = 2, K_MSG = 3, K_AUTH = 4, K_PROOF = 5, K_OK = 6, K_PLUGINS = 7, K_PING = 8, K_PONG = 9 };
 #define NICK 32
 #define NONCE 16
 #define PROOF 32
@@ -86,6 +86,8 @@ typedef struct {
     uint8_t nonce[NONCE];                 /* host: the challenge it was sent */
     uint8_t *in;
     uint32_t in_len, in_cap;
+    int ping_ms;
+    ULONGLONG last_ping_sent;
 } conn;
 static conn g_conn[MAX_CONN + 1];        /* host: joiners; joiner: [0] the host */
 static SOCKET g_listen = INVALID_SOCKET;
@@ -320,6 +322,13 @@ static void on_frame(conn *c, const uint8_t *f, uint32_t len) {
             g_npeers++;
         }
         if (g_state == PSP_ADHOC_LINK_ASKING) { lg("in the host's session (%d other player(s))", g_npeers); InterlockedExchange(&g_state, PSP_ADHOC_LINK_UP); }
+    } else if (kind == K_PING && len >= 8) {
+        send_frame(c->s, K_PONG, f, 8, NULL, 0);
+    } else if (kind == K_PONG && len >= 8) {
+        ULONGLONG t0 = 0;
+        memcpy(&t0, f, 8);
+        ULONGLONG now = GetTickCount64();
+        if (now >= t0 && now - t0 < 60000) c->ping_ms = (int)(now - t0);
     } else if (kind == K_MSG && len >= 12 && (!g_is_host || c->authed)) {
         const uint8_t *from = f, *to = f + 6, *data = f + 12;
         const uint32_t dlen = len - 12;
@@ -372,6 +381,15 @@ static DWORD WINAPI net_thread(LPVOID arg) {
         if (rd.fd_count == 0) { Sleep(100); continue; }
         if (select(0, &rd, NULL, NULL, &tv) <= 0) continue;
         EnterCriticalSection(&g_lock);
+        {
+            ULONGLONG now = GetTickCount64();
+            for (int i = 0; i <= MAX_CONN; i++) {
+                if (g_conn[i].s != INVALID_SOCKET && now - g_conn[i].last_ping_sent >= 1000) {
+                    g_conn[i].last_ping_sent = now;
+                    send_frame(g_conn[i].s, K_PING, (const uint8_t *)&now, 8, NULL, 0);
+                }
+            }
+        }
         if (g_listen != INVALID_SOCKET && FD_ISSET(g_listen, &rd)) {
             SOCKET s = accept(g_listen, NULL, NULL);
             if (s != INVALID_SOCKET) {
@@ -930,4 +948,53 @@ const psp_adhoc_link *adhoc_link_init(HWND owner, const char *addr, int port, co
     g_save = save;
     g_log = log;
     return &LINK;
+}
+
+
+int adhoc_link_get_party(int *mode_out, char *addr_out, size_t addr_cap, int *port_out,
+                         adhoc_party_member *out, int max_out) {
+    if (!g_lock.DebugInfo) {
+        if (mode_out) *mode_out = 0;
+        if (addr_out && addr_cap) addr_out[0] = 0;
+        if (port_out) *port_out = g_port;
+        return 0;
+    }
+    EnterCriticalSection(&g_lock);
+    int active = (g_state != PSP_ADHOC_LINK_IDLE);
+    if (mode_out) *mode_out = !active ? 0 : (g_is_host ? 1 : 2);
+    if (addr_out && addr_cap) snprintf(addr_out, addr_cap, "%s", g_is_host ? "0.0.0.0 (LISTEN)" : g_addr);
+    if (port_out) *port_out = g_port;
+    int cnt = 0;
+    if (active && out && max_out > 0) {
+        /* Self entry */
+        snprintf(out[cnt].nick, sizeof out[cnt].nick, "%s", g_nick);
+        memcpy(out[cnt].mac, g_mac, 6);
+        out[cnt].is_self = 1;
+        out[cnt].is_host = g_is_host ? 1 : 0;
+        out[cnt].ping_ms = 0;
+        cnt++;
+        if (g_is_host) {
+            for (int i = 0; i < MAX_CONN && cnt < max_out; i++) {
+                if (g_conn[i].s == INVALID_SOCKET || !g_conn[i].known) continue;
+                snprintf(out[cnt].nick, sizeof out[cnt].nick, "%s", g_conn[i].nick[0] ? g_conn[i].nick : "JOINER");
+                memcpy(out[cnt].mac, g_conn[i].mac, 6);
+                out[cnt].is_self = 0;
+                out[cnt].is_host = 0;
+                out[cnt].ping_ms = g_conn[i].ping_ms;
+                cnt++;
+            }
+        } else {
+            int host_ping = (g_conn[0].s != INVALID_SOCKET) ? g_conn[0].ping_ms : -1;
+            for (int i = 0; i < g_npeers && cnt < max_out; i++) {
+                snprintf(out[cnt].nick, sizeof out[cnt].nick, "%s", g_peers[i].nickname);
+                memcpy(out[cnt].mac, g_peers[i].mac, 6);
+                out[cnt].is_self = 0;
+                out[cnt].is_host = (i == 0) ? 1 : 0;
+                out[cnt].ping_ms = (i == 0) ? host_ping : host_ping;
+                cnt++;
+            }
+        }
+    }
+    LeaveCriticalSection(&g_lock);
+    return cnt;
 }

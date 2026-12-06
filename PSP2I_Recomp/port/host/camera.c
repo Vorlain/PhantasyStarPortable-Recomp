@@ -1,4 +1,4 @@
-﻿/* Right-stick camera control, reconstructed natively from the community cheat
+/* Right-stick camera control, reconstructed natively from the community cheat
  * code for PSP2i in rightstick.txt (not applied as a memory patch).
  *
  * What the cheat does (addresses are 0x08800000 + the cheat offset):

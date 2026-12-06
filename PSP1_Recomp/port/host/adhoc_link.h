@@ -1,4 +1,4 @@
-/* Ad hoc play's link on Windows: one TCP connection per player, with a Host /
+﻿/* Ad hoc play's link on Windows: one TCP connection per player, with a Host /
  * Join window when a session starts. See adhoc_link.c and port/ADHOC.md. */
 #ifndef PSP2I_ADHOC_LINK_H
 #define PSP2I_ADHOC_LINK_H
@@ -49,5 +49,19 @@ int  adhoc_link_password_wanted(int *wrong);
 int  adhoc_link_plugins_wanted(char lines[][48], int max);
 void adhoc_link_plugins_answer(int ok);
 void adhoc_link_password_answer(int ok, const char *password);
+
+
+typedef struct {
+    char     nick[32];
+    uint8_t  mac[6];
+    int      is_self;
+    int      is_host;
+    int      ping_ms;
+} adhoc_party_member;
+
+/* Snapshot of current ad hoc session state (0 = idle, 1 = host, 2 = joiner)
+ * and all connected party members with live round-trip ping in ms. */
+int adhoc_link_get_party(int *mode_out, char *addr_out, size_t addr_cap, int *port_out,
+                         adhoc_party_member *out, int max_out);
 
 #endif

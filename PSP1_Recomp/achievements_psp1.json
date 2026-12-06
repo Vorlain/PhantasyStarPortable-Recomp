@@ -1,0 +1,11 @@
+{
+  "game_id": 1,
+  "achievements": [
+    {"id": 10001, "points": 5, "unlocked": 1, "title": "DUMMY TEST: GURHAL SIGNAL", "desc": "Test achievement triggered via Launcher, F10, or F1 Menu", "unlocked_at": "2026-12-06 10:34"},
+    {"id": 10002, "points": 10, "unlocked": 1, "title": "GUARDIAN RECRUIT", "desc": "Boot Phantasy Star Portable and initialize save RAM", "unlocked_at": ""},
+    {"id": 10003, "points": 15, "unlocked": 0, "title": "FIELD DEPLOYMENT", "desc": "Enter a combat mission block on Parum, Neudaiz, or Moatoob", "unlocked_at": ""},
+    {"id": 10004, "points": 25, "unlocked": 0, "title": "SEED PURIFIER", "desc": "Clear Story Act 1 and defeat the SEED vanguard", "unlocked_at": ""},
+    {"id": 10005, "points": 25, "unlocked": 0, "title": "AD-HOC SQUADRON", "desc": "Connect with another Guardian in Multi-Mode", "unlocked_at": ""},
+    {"id": 10006, "points": 50, "unlocked": 0, "title": "A-RANK HUNTER", "desc": "Reach Character Level 50 in Phantasy Star Portable", "unlocked_at": ""}
+  ]
+}

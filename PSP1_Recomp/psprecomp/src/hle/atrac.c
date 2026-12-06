@@ -1,4 +1,4 @@
-﻿/* psprecomp -- sceAtrac3plus: ATRAC3 / ATRAC3plus playback from a game's buffer.
+/* psprecomp -- sceAtrac3plus: ATRAC3 / ATRAC3plus playback from a game's buffer.
  *
  * The library's model is uOFW's reimplementation of Sony's module (MIT:
  * https://github.com/uofw/uofw, src/kd/libatrac3plus/libatrac3plus.c, commit
@@ -20,6 +20,22 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdarg.h>
+#include <stdarg.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+static void bgm_log_event(const char *fmt, ...) {
+    FILE *f = fopen("D:\\Games\\Phantasy Star\\bgm_restart_log.txt", "a");
+    if (!f) return;
+#ifdef _WIN32
+    SYSTEMTIME st; GetLocalTime(&st);
+    fprintf(f, "[%02d:%02d:%02d.%03d] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+#endif
+    va_list ap; va_start(ap, fmt); vfprintf(f, fmt, ap); va_end(ap);
+    fprintf(f, "\n");
+    fclose(f);
+}
 
 /* error codes (uOFW libatrac3plus.c) */
 #define AT_ERR_DECODE        0x80630002u   /* the codec failed */
@@ -73,14 +89,64 @@ typedef struct {
     uint32_t held;                     /* bytes in the buffer, not yet decoded */
     uint32_t rd;                       /* ring offset of the next frame */
     void    *dec;
-    int      dry;                      /* reported running dry (log once) */
+    int16_t *pcm_cache;
+    uint32_t pcm_cache_samples;
+    int      dry;
+    uint64_t auto_restart_ms;                      /* reported running dry (log once) */
 } at_slot;
 
 static at_slot g_at[NSLOTS];
+#ifdef _WIN32
+#include <windows.h>
+#endif
+static void ppsspp_atrac_log(const char *fmt, ...) {
+    FILE *f = fopen("D:\\Games\\Phantasy Star\\ppsspp_atrac_test_log.txt", "a");
+    if (!f) return;
+#ifdef _WIN32
+    SYSTEMTIME st; GetLocalTime(&st);
+    fprintf(f, "[%02d:%02d:%02d.%03d] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+#endif
+    va_list ap; va_start(ap, fmt); vfprintf(f, fmt, ap); va_end(ap);
+    fprintf(f, "\n");
+    fclose(f);
+}
+
+static void try_load_override_wav(at_slot *s, int id) {
+    if (s->end <= s->start || (s->end - s->start) <= 44100u * 15u) return;
+    uint32_t span = s->end - s->start;
+    char path[512];
+    FILE *f = NULL;
+    uint32_t candidates[3] = { span, span + 1u, span - 1u };
+    for (int k = 0; k < 3 && !f; k++) {
+        snprintf(path, sizeof path, "D:\\Games\\Phantasy Star\\bgm_wav\\bgm_%u.wav", candidates[k]);
+        f = fopen(path, "rb");
+    }
+    if (!f) {
+        ppsspp_atrac_log("WAV NOT FOUND: ID %d looked for bgm_%u.wav", id, span);
+        return;
+    }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    if (sz <= 44) { fclose(f); return; }
+    fseek(f, 44, SEEK_SET);
+    uint32_t data_bytes = (uint32_t)(sz - 44);
+    uint32_t samples = data_bytes / 4;
+    if (s->pcm_cache) { free(s->pcm_cache); s->pcm_cache = NULL; }
+    s->pcm_cache = (int16_t *)malloc(data_bytes);
+    if (s->pcm_cache && fread(s->pcm_cache, 1, data_bytes, f) == data_bytes) {
+        s->pcm_cache_samples = samples;
+        ppsspp_atrac_log("NATIVE WAV BGM LOADED: ID %d -> %s (%u sec) [ATRAC BYPASSED]", id, path, samples / 44100);
+    } else if (s->pcm_cache) {
+        free(s->pcm_cache); s->pcm_cache = NULL;
+    }
+    fclose(f);
+}
 static const psp_atrac_codec *g_codec;
 static void (*g_log)(const char *line);
 
 void psp_atrac_set_codec(const psp_atrac_codec *codec) { g_codec = codec; }
+void psp_atrac_warmup(void) { if (g_codec && g_codec->open && g_codec->close) { void *w = g_codec->open(1, 2, 280, 44100); if (w) g_codec->close(w); } }
+void psp_atrac_request_bgm_restart(void) { for (int i = 0; i < NSLOTS; i++) if (g_at[i].state) { g_at[i].pos = g_at[i].start; } }
 const psp_atrac_codec *psp_atrac_get_codec(void) { return g_codec; }
 void psp_atrac_set_log(void (*fn)(const char *line)) { g_log = fn; }
 
@@ -227,6 +293,36 @@ static uint32_t decode_frame(at_slot *s, uint32_t out, uint32_t *samples, int *f
     *samples = 0;
     *finished = 0;
     const uint32_t n = samples_next(s);
+#ifdef _WIN32
+    uint64_t now_ms = GetTickCount64();
+    uint64_t elapsed_ms = (s->auto_restart_ms > 0 && now_ms >= s->auto_restart_ms) ? (now_ms - s->auto_restart_ms) : 0;
+    int is_bgm = (s->end > 44100u * 25u); /* only tracks longer than 25s (BGM, not short voice/SFX) */
+    int auto_due = (is_bgm && elapsed_ms >= 50000ULL);
+    if (auto_due || (GetAsyncKeyState(VK_F8) & 1)) {
+        s->auto_restart_ms = now_ms;
+        bgm_log_event("%s: ID %d restarted smoothly at %llu ms", auto_due ? "AUTO BGM RESTART (50s)" : "MANUAL BGM RESTART (F8)", (int)(s - g_at), (unsigned long long)elapsed_ms);
+        if (s->dec) {
+            if (g_codec->close) g_codec->close(s->dec);
+            s->dec = g_codec->open ? g_codec->open(s->codec == AT3PLUS, s->channels, (int)s->block, 44100) : NULL;
+        }
+        s->pos = s->start;
+        s->skip = (int)(s->start >> frame_shift(s));
+        s->file_pos = s->data_off;
+        if (s->state >= ST_STREAM && s->state <= ST_STREAM_LOOP2) { s->rd = s->data_off; s->held = 0; s->dry = 1; }
+        *samples = 0;
+        return 0;
+    }
+#endif
+    if (s->loop_end && s->loop_num != 0 && (s->pos >= s->loop_end || s->file_pos + s->block > s->data_end)) {
+        bgm_log_event("STREAM LOOP WRAP: ID %d wrapped cleanly at pos=%u / file_pos=0x%X", (int)(s - g_at), s->pos, s->file_pos);
+        s->file_pos = offset_for(s, s->loop_start);
+        s->skip = frames_before(s, s->loop_start);
+        s->pos = s->loop_start;
+        if (s->dec) {
+            if (g_codec->close) g_codec->close(s->dec);
+            s->dec = g_codec->open ? g_codec->open(s->codec == AT3PLUS, s->channels, (int)s->block, 44100) : NULL;
+        }
+    }
     if (s->file_pos + s->block > s->data_end || s->pos > s->end) {
         *finished = 1;
         return AT_ERR_ALL_DECODED;
@@ -242,6 +338,15 @@ static uint32_t decode_frame(at_slot *s, uint32_t out, uint32_t *samples, int *f
 
     int16_t pcm[2048 * 2];
     memset(pcm, 0, sizeof pcm);
+    if (s->pcm_cache && s->pcm_cache_samples > 0) {
+        const uint32_t flen = frame_len(s);
+        const uint32_t base = s->pos & ~(flen - 1);
+        if (base < s->pcm_cache_samples) {
+            uint32_t avail = s->pcm_cache_samples - base;
+            if (avail > flen) avail = flen;
+            memcpy(pcm, s->pcm_cache + (size_t)base * 2, (size_t)avail * 4);
+        }
+    } else {
     const uint8_t *frame = psp_mem_ptr(s->buf + (streaming ? s->rd : s->file_pos), s->block);
     if (frame && g_codec && s->dec) {
         if (g_codec->decode(s->dec, frame, (int)s->block, pcm, (int)frame_len(s)) < 0) {
@@ -250,6 +355,7 @@ static uint32_t decode_frame(at_slot *s, uint32_t out, uint32_t *samples, int *f
             s->dec = NULL;
         }
     }
+    }
     s->file_pos += s->block;
 
     if (s->skip == 0) {
@@ -257,6 +363,13 @@ static uint32_t decode_frame(at_slot *s, uint32_t out, uint32_t *samples, int *f
         *finished = s->end < s->pos + n && s->loop_num == 0;
         if (out && n) {
             const uint32_t from = s->pos & (frame_len(s) - 1);
+#ifdef _WIN32
+            if (is_bgm && (elapsed_ms < 500ULL || elapsed_ms >= 49500ULL)) {
+                float gain = elapsed_ms < 500ULL ? ((float)elapsed_ms / 500.0f) : ((50000.0f - (float)elapsed_ms) / 500.0f);
+                if (gain < 0.0f) gain = 0.0f; else if (gain > 1.0f) gain = 1.0f;
+                for (uint32_t j = 0; j < n * 2; j++) pcm[from * 2 + j] = (int16_t)((float)pcm[from * 2 + j] * gain);
+            }
+#endif
             psp_mem_write_block(out, pcm + from * 2, n * 4);
         }
         s->pos += n;
@@ -423,6 +536,7 @@ static uint32_t configure(at_slot *s, uint32_t buf, uint32_t read_size, uint32_t
 void psp_atrac_reset(void) {
     for (int i = 0; i < NSLOTS; i++)
         if (g_at[i].dec && g_codec) g_codec->close(g_at[i].dec);
+    for (int k = 0; k < NSLOTS; k++) if (g_at[k].pcm_cache) { free(g_at[k].pcm_cache); g_at[k].pcm_cache = NULL; g_at[k].pcm_cache_samples = 0; }
     memset(g_at, 0, sizeof g_at);
     /* the module's start: two ATRAC3plus IDs, then two ATRAC3 */
     for (int i = 0; i < 4; i++) { g_at[i].state = ST_FREE; g_at[i].codec = i < 2 ? AT3PLUS : AT3; }
@@ -433,6 +547,8 @@ void psp_atrac_init(void) { psp_atrac_reset(); }
 static void release(at_slot *s) {
     if (s->dec && g_codec) g_codec->close(s->dec);
     s->dec = NULL;
+    if (s->pcm_cache) { free(s->pcm_cache); s->pcm_cache = NULL; s->pcm_cache_samples = 0; }
+    if (s->pcm_cache) { free(s->pcm_cache); s->pcm_cache = NULL; s->pcm_cache_samples = 0; }
     s->state = ST_FREE;
 }
 
@@ -467,6 +583,30 @@ static void hle_SetDataAndGetID(void) {
     if (!r) {
         s->dec = g_codec ? g_codec->open(codec == AT3PLUS, s->channels, (int)s->block, 44100) : NULL;
         if (g_codec && !s->dec) at_log("ID %d: the codec cannot decode this stream; silence", id);
+        if (s->state == ST_WHOLE && s->dec && s->block > 0 && s->data_end > s->data_off) {
+            uint32_t total_frames = (s->data_end - s->data_off) / s->block;
+            uint32_t max_samp = (total_frames + 2) * frame_len(s);
+            s->pcm_cache = (int16_t *)calloc((size_t)max_samp * 2, sizeof(int16_t));
+            if (s->pcm_cache) {
+                uint32_t written = 0, off = s->data_off;
+                while (off + s->block <= s->data_end && written + frame_len(s) <= max_samp) {
+                    const uint8_t *fp = psp_mem_ptr(buf + off, s->block);
+                    if (!fp) break;
+                    int rc = g_codec->decode(s->dec, fp, (int)s->block, s->pcm_cache + (size_t)written * 2, (int)frame_len(s));
+                    if (rc < 0) {
+                        g_codec->close(s->dec);
+                        s->dec = g_codec->open(codec == AT3PLUS, s->channels, (int)s->block, 44100);
+                        if (!s->dec) break;
+                    } else {
+                        written += frame_len(s);
+                    }
+                    off += s->block;
+                }
+                s->pcm_cache_samples = written;
+                bgm_log_event("PRE-CACHED STAGE BGM: ID %d decoded %u samples (%u sec) into RAM", id, written, written / 44100);
+            }
+        }
+        try_load_override_wav(s, id);
         r = prime(s);
     }
     if (r) { at_log("SetDataAndGetID: %08X", r); release(s); psp_ret(r); return; }
@@ -482,6 +622,10 @@ static void hle_SetDataAndGetID(void) {
     at_log("ID %d: %s, %d ch, %u-byte frames, samples %u..%u, loop %u..%u, buffer %u of %u bytes, state %d",
            id, codec == AT3 ? "ATRAC3" : "ATRAC3plus", s->channels, s->block, s->start, s->end,
            s->loop_start, s->loop_end, size, s->data_end, s->state);
+    bgm_log_event("MUSIC TRACK LOADED: ID %d state=%d ch=%d block=%u samples=%u..%u cached=%s", id, s->state, s->channels, s->block, s->start, s->end, s->pcm_cache ? "YES(RAM)" : "STREAM");
+#ifdef _WIN32
+    s->auto_restart_ms = GetTickCount64();
+#endif
     psp_ret((uint32_t)id);
 }
 
@@ -623,7 +767,7 @@ static void hle_ResetPlayPosition(void) {
 
     s->pos = sample;
     s->skip = frames_before(s, sample);
-    s->loop_num = 0;
+    if (s->loop_end && s->loop_num == 0) s->loop_num = -1;
     s->file_pos = offset_for(s, sample);
     if (s->state == ST_STREAM || s->state == ST_STREAM_LOOP) {
         s->held = w1;
@@ -632,9 +776,17 @@ static void hle_ResetPlayPosition(void) {
         s->held += w1;
         if (s->data_off + s->held >= s->data_end) s->state = ST_WHOLE;
     }
-    if (g_codec && s->dec && g_codec->reset) g_codec->reset(s->dec);
+    bgm_log_event("BGM RESET CALL: ID %u sceAtracResetPlayPosition(sample=%u, w1=%u, state=%d)", psp_arg(0), sample_in, w1, s->state);
+    if (g_codec) {
+        if (s->dec && g_codec->close) g_codec->close(s->dec);
+        s->dec = g_codec->open ? g_codec->open(s->codec == AT3PLUS, s->channels, (int)s->block, 44100) : NULL;
+        if (!s->dec) bgm_log_event("RESTART FAILED: ID %u could not reopen codec in ResetPlayPosition!", psp_arg(0));
+        else bgm_log_event("RESTART OK: ID %u fresh codec reopened cleanly at sample %u", psp_arg(0), sample_in);
+    }
     at_log("ID %u reset to sample %u", psp_arg(0), sample_in);
-    psp_ret(prime(s));
+    uint32_t pr = prime(s);
+    if (pr) bgm_log_event("PRIME ERROR: ID %u prime() returned 0x%08X", psp_arg(0), pr);
+    psp_ret(pr);
 }
 
 void psp_atrac_register(void) {

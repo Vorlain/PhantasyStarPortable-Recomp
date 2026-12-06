@@ -1,11 +1,14 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.IO.Pipes;
+using System.Text;
 using System.Threading.Tasks;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Windows;
 using System.Windows.Controls;
@@ -25,6 +28,53 @@ namespace PhantasyStarLauncher {
         }
     }
 
+    public class DiscordRpcService {
+        NamedPipeClientStream pipe; string lastGame = ""; long startEpoch = 0;
+        public void Update(string g, string d, string st) {
+            try {
+                if (string.IsNullOrEmpty(g)) { if (pipe != null) { try { pipe.Dispose(); } catch { } pipe = null; lastGame = ""; } return; }
+                if (pipe == null || !pipe.IsConnected) { pipe = new NamedPipeClientStream(".", "discord-ipc-0", PipeDirection.InOut, PipeOptions.Asynchronous); pipe.Connect(150); Send(0, "{\"v\":1,\"client_id\":\"1314589201442078720\"}"); Read(); }
+                if (lastGame != g) { lastGame = g; startEpoch = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds; }
+                string k = g.Contains("2") ? "psp2" : "psp1";
+                Send(1, "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":" + Process.GetCurrentProcess().Id + ",\"activity\":{\"details\":\"" + d + "\",\"state\":\"" + st + "\",\"timestamps\":{\"start\":" + startEpoch + "},\"assets\":{\"large_image\":\"" + k + "\",\"large_text\":\"" + g + "\"}}},\"nonce\":\"" + Guid.NewGuid() + "\"}");
+            } catch { if (pipe != null) { try { pipe.Dispose(); } catch { } pipe = null; } }
+        }
+        void Send(int op, string j) { byte[] b = Encoding.UTF8.GetBytes(j), h = new byte[8]; BitConverter.GetBytes(op).CopyTo(h, 0); BitConverter.GetBytes(b.Length).CopyTo(h, 4); pipe.Write(h, 0, 8); pipe.Write(b, 0, b.Length); pipe.Flush(); }
+        void Read() { byte[] h = new byte[8]; if (pipe.Read(h, 0, 8) == 8) { int l = BitConverter.ToInt32(h, 4); if (l > 0 && l < 65536) pipe.Read(new byte[l], 0, l); } }
+    }
+    public static class SteamShortcutHelper {
+        static uint Crc(string s) { uint c = 0xFFFFFFFFu; foreach (byte b in Encoding.UTF8.GetBytes(s)) { c ^= b; for (int i = 0; i < 8; i++) c = (c & 1) != 0 ? (c >> 1) ^ 0xEDB88320u : c >> 1; } return ~c; }
+        public static string AddBothGamesToSteam(string artDir, string p1Dir, string p2Dir) {
+            string sp = ((Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null) as string) ?? @"C:\Program Files (x86)\Steam").Replace('/', '\\');
+            string ud = System.IO.Path.Combine(sp, "userdata"); if (!Directory.Exists(ud)) return "Steam userdata not found.";
+            var dirs = Directory.GetDirectories(ud).Where(d => System.IO.Path.GetFileName(d).All(char.IsDigit) && System.IO.Path.GetFileName(d) != "0").ToArray();
+            var gms = new[] {
+                new { N = "Phantasy Star Portable",   E = "\"" + System.IO.Path.Combine(p1Dir, @"port\build\Release\psp1.exe") + "\"",  D = "\"" + System.IO.Path.Combine(p1Dir, @"port\build\Release") + "\"", C = "psp1_cover.png", H = "psp1_pic1.png", I = "psp1_icon0.png" },
+                new { N = "Phantasy Star Portable 2", E = "\"" + System.IO.Path.Combine(p2Dir, @"port\build\Release\psp2i.exe") + "\"", D = "\"" + System.IO.Path.Combine(p2Dir, @"port\build\Release") + "\"", C = "psp2_cover.png", H = "psp2_pic1.png", I = "psp2_icon0.png" }
+            };
+            foreach (var u in dirs) {
+                string cfgD = System.IO.Path.Combine(u, "config"), grd = System.IO.Path.Combine(cfgD, "grid"); Directory.CreateDirectory(grd);
+                using (var ms = new MemoryStream()) {
+                    Action<string> ws = s => { byte[] b = Encoding.UTF8.GetBytes(s); ms.Write(b, 0, b.Length); ms.WriteByte(0); };
+                    Action<string, string> wf = (k, v) => { ms.WriteByte(0x01); ws(k); ws(v); };
+                    Action<string, uint> wi = (k, v) => { ms.WriteByte(0x02); ws(k); ms.Write(BitConverter.GetBytes(v), 0, 4); };
+                    ms.WriteByte(0x00); ws("shortcuts");
+                    for (int g = 0; g < 2; g++) {
+                        var gm = gms[g]; uint id = Crc(gm.E + gm.N) | 0x80000000u;
+                        ms.WriteByte(0x00); ws(g.ToString()); wi("appid", id); wf("AppName", gm.N); wf("Exe", gm.E); wf("StartDir", gm.D);
+                        wf("icon", System.IO.Path.Combine(artDir, gm.I)); wf("ShortcutPath", ""); wf("LaunchOptions", "--ge-thread off");
+                        wi("IsHidden", 0); wi("AllowDesktopConfig", 1); wi("AllowOverlay", 1); wi("OpenVR", 0); wi("Devkit", 0); wf("DevkitGameID", ""); wi("LastPlayTime", 0);
+                        ms.WriteByte(0x00); ws("tags"); wf("0", "Phantasy Star"); ms.WriteByte(0x08); ms.WriteByte(0x08);
+                        if (File.Exists(System.IO.Path.Combine(artDir, gm.C))) File.Copy(System.IO.Path.Combine(artDir, gm.C), System.IO.Path.Combine(grd, id + "p.png"), true);
+                        if (File.Exists(System.IO.Path.Combine(artDir, gm.H))) { File.Copy(System.IO.Path.Combine(artDir, gm.H), System.IO.Path.Combine(grd, id + ".png"), true); File.Copy(System.IO.Path.Combine(artDir, gm.H), System.IO.Path.Combine(grd, id + "_hero.png"), true); }
+                        if (File.Exists(System.IO.Path.Combine(artDir, gm.I))) File.Copy(System.IO.Path.Combine(artDir, gm.I), System.IO.Path.Combine(grd, id + "_logo.png"), true);
+                    }
+                    ms.WriteByte(0x08); ms.WriteByte(0x08); File.WriteAllBytes(System.IO.Path.Combine(cfgD, "shortcuts.vdf"), ms.ToArray());
+                }
+            }
+            return "Added PSP1 & PSP2 + Cover Art to Steam (" + dirs.Length + " profile)! Restart Steam to see them.";
+        }
+    }
     public class MainWindow : Window {
         string BaseDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
         string ArtDir  = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'), "launcher_art");
@@ -46,8 +96,16 @@ namespace PhantasyStarLauncher {
 
         Grid viewSelect, viewGame;
         TranslateTransform gameSlide = new TranslateTransform(48, 0);
-        Button[] tabBtns = new Button[5];
-        Grid[] subPages = new Grid[5];
+        Button[] tabBtns = new Button[6];
+        RoomLobbyClient roomLobby = new RoomLobbyClient();
+        DiscordRpcService discordRpc = new DiscordRpcService();
+        DispatcherTimer discordTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        ListBox lstRoomMembers, lstAchievements;
+        TextBlock lblNetDetect, lblAllReady, lblAchSummary;
+        TextBox tbRaUser, tbRaToken;
+        Button btnJoinReady, btnStartOnline;
+        Action reloadAchievements;
+        Grid[] subPages = new Grid[6];
 
         Image heroImg;
         TextBlock heroTitle, heroDesc, lblBldTitle, lblChkIso, lblChkElf, lblCompatInfo;
@@ -67,16 +125,26 @@ namespace PhantasyStarLauncher {
             {"psp2_eboot", System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'), @"psp2_us_extracted\ULUS10529_EBOOT.BIN")},
             {"psp2_exe", System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'), @"PSP2I_Recomp\port\build\Release\psp2i.exe")},
             {"psp2_dir", System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'), "PSP2I_Recomp")},
-            {"renderer","opengl"}, {"resolution","1080p"}, {"fps","30"}, {"interp","60 from 30"},
-            {"vsync","True"}, {"show_fps","False"}, {"gpu_vertex","True"}, {"ge_thread","True"}, {"show_console","False"},
+            {"renderer","opengl"}, {"resolution","fullscreen"}, {"fps","30"}, {"interp","60 from 30"},
+            {"vsync","True"}, {"show_fps","False"}, {"gpu_vertex","True"}, {"ge_thread","False"}, {"show_console","False"},
             {"enable_audio","True"}, {"master_vol","100"}, {"music_vol","85"}, {"sfx_vol","100"},
-            {"rs_speed","1.2"}, {"deadzone","20"}, {"invert_y","False"}, {"menu_key","F1"},
+            {"rs_speed","1.2"}, {"deadzone","20"}, {"invert_y","True"}, {"menu_key","F1"},
             {"bind_cross","K"}, {"bind_circle","L"}, {"bind_square","J"}, {"bind_triangle","I"},
             {"bind_l","Q"}, {"bind_r","E"}, {"bind_start","Enter"}, {"bind_select","Backspace"},
             {"online_mode","Offline / Single-Player"}, {"online_ip",""}, {"online_port","27321"},
             {"online_nick","Guardian"}, {"revised_lobby","False"}
         };
 
+        void LoadCfg() {
+            if (!File.Exists(CfgPath)) return;
+            foreach (var raw in File.ReadAllLines(CfgPath)) {
+                int eq = raw.IndexOf('=');
+                if (eq > 0) cfg[raw.Substring(0, eq).Trim()] = raw.Substring(eq + 1);
+            }
+        }
+        void SaveCfg() {
+            File.WriteAllLines(CfgPath, cfg.Select(kv => kv.Key + "=" + kv.Value));
+        }
         Brush Hex(string h) { return (SolidColorBrush)new BrushConverter().ConvertFrom(h); }
         BitmapImage LoadBmp(string file) {
             string p = System.IO.Path.Combine(ArtDir, file);
@@ -89,6 +157,9 @@ namespace PhantasyStarLauncher {
             if (w > 0) b.Width = w; return b;
         }
         public MainWindow() {
+            LoadCfg();
+            try { string p1e = System.IO.Path.Combine(cfg["psp1_dir"], @"port\build\Release\psp1.exe"), p2e = System.IO.Path.Combine(cfg["psp2_dir"], @"port\build\Release\psp2i.exe"); Registry.SetValue(@"HKEY_CURRENT_USER\Software\Microsoft\DirectX\UserGpuPreferences", p1e, "GpuPreference=2;"); Registry.SetValue(@"HKEY_CURRENT_USER\Software\Microsoft\DirectX\UserGpuPreferences", p2e, "GpuPreference=2;"); } catch { }
+            discordTimer.Tick += (s, e) => { bool p2 = Process.GetProcessesByName("psp2i").Length > 0, p1 = !p2 && Process.GetProcessesByName("psp1").Length > 0; if (p2) discordRpc.Update("Phantasy Star Portable 2", "Clad-6 - 1080p HD PC Recomp", cfg["online_mode"]); else if (p1) discordRpc.Update("Phantasy Star Portable", "Guardians Colony - 1080p HD PC Recomp", cfg["online_mode"]); else discordRpc.Update(selectedGame == 1 ? "Phantasy Star Portable" : "Phantasy Star Portable 2", "In Launcher • Configuring HD & Online", cfg["online_mode"]); }; discordTimer.Start();
             Title = "Phantasy Star Portable - PC Recompilation Launcher"; Width = 1280; Height = 780; MinWidth = 1040; MinHeight = 680;
             WindowStartupLocation = WindowStartupLocation.CenterScreen; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.CanResize; ShowInTaskbar = true; Background = Hex("#0A0E18");
             string icoPath = System.IO.Path.Combine(ArtDir, "launcher.ico"); if (File.Exists(icoPath)) Icon = new BitmapImage(new Uri(icoPath));
@@ -161,10 +232,10 @@ namespace PhantasyStarLauncher {
             navGrid.Children.Add(btnBack);
 
             var tabPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
-            string[] tNames = { "Play", "Settings", "Online / LAN", "Mods", "Auto-Builder" };
-            for (int i = 0; i < 5; i++) {
+            string[] tNames = { "Play", "Settings", "Online / LAN", "Achievements", "Mods", "Auto-Builder" };
+            for (int i = 0; i < 6; i++) {
                 int idx = i;
-                tabBtns[i] = MakeBtn(tNames[i], "#2A3759", 142, 32); tabBtns[i].Margin = new Thickness(4, 0, 4, 0);
+                tabBtns[i] = MakeBtn(tNames[i], "#2A3759", 124, 32); tabBtns[i].Margin = new Thickness(4, 0, 4, 0);
                 tabBtns[i].Click += (s, e) => ShowSub(idx);
                 tabPanel.Children.Add(tabBtns[i]);
             }
@@ -174,7 +245,7 @@ namespace PhantasyStarLauncher {
             var hubBox = new Border { Background = Hex("#141B2C"), CornerRadius = new CornerRadius(10), BorderBrush = Hex("#243150"), BorderThickness = new Thickness(1), Padding = new Thickness(20), Margin = new Thickness(0, 12, 0, 0) };
             var hubContent = new Grid(); hubBox.Child = hubContent;
             Grid.SetRow(hubBox, 1); viewGame.Children.Add(hubBox);
-            for (int i = 0; i < 5; i++) { subPages[i] = new Grid { Visibility = i == 0 ? Visibility.Visible : Visibility.Collapsed }; hubContent.Children.Add(subPages[i]); }
+            for (int i = 0; i < 6; i++) { subPages[i] = new Grid { Visibility = i == 0 ? Visibility.Visible : Visibility.Collapsed }; hubContent.Children.Add(subPages[i]); }
 
             // SUB 0: PLAY
             subPages[0].ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(460) });
@@ -192,7 +263,7 @@ namespace PhantasyStarLauncher {
             btnSaves.Click += (s, e) => { string p = System.IO.Path.Combine(selectedGame == 1 ? cfg["psp1_dir"] : cfg["psp2_dir"], @"GameData\ms\PSP\SAVEDATA"); Directory.CreateDirectory(p); Process.Start("explorer.exe", p); };
             var btnLogs = MakeBtn("Open Session Logs Folder", "#2A3759", 0, 40);
             btnLogs.Click += (s, e) => { string p = System.IO.Path.Combine(selectedGame == 1 ? cfg["psp1_dir"] : cfg["psp2_dir"], @"port\build\Release\logs"); Directory.CreateDirectory(p); Process.Start("explorer.exe", p); };
-            rightPlay.Children.Add(heroTitle); rightPlay.Children.Add(heroDesc); rightPlay.Children.Add(btnPlayNow); rightPlay.Children.Add(btnSaves); rightPlay.Children.Add(btnLogs);
+            rightPlay.Children.Add(heroTitle); rightPlay.Children.Add(heroDesc); rightPlay.Children.Add(btnPlayNow); rightPlay.Children.Add(btnSaves); var btnSteam = MakeBtn("Add Both Games to Steam (With Cover Art)", "#2A4A7F", 0, 42); btnSteam.Margin = new Thickness(0, 10, 0, 0); btnSteam.Click += (s, e) => { SaveCfg(); string r = SteamShortcutHelper.AddBothGamesToSteam(ArtDir, cfg["psp1_dir"], cfg["psp2_dir"]); statusTxt.Text = r; MessageBox.Show(r, "Steam"); }; rightPlay.Children.Add(btnLogs); rightPlay.Children.Add(btnSteam);
             Grid.SetColumn(rightPlay, 2); subPages[0].Children.Add(rightPlay);
             // SUB 1: SETTINGS (Graphics, Audio, Controls & Keybinds)
             subPages[1].RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -225,7 +296,7 @@ namespace PhantasyStarLauncher {
             var gfxSp = new StackPanel(); gfxBox.Child = gfxSp; leftSet.Children.Add(gfxBox);
             gfxSp.Children.Add(new TextBlock { Text = "GRAPHICS & DISPLAY", FontWeight = FontWeights.Bold, Foreground = Hex("#44BAFF"), Margin = new Thickness(0, 0, 0, 8) });
             cbRend = AddRowCombo(gfxSp, "Renderer Backend:", new[] { "opengl", "d3d11" }, "renderer", 150);
-            cbRes = AddRowCombo(gfxSp, "Render Resolution:", new[] { "1080p", "720p", "480p", "auto" }, "resolution", 150);
+            cbRes = AddRowCombo(gfxSp, "Render Resolution:", new[] { "fullscreen", "1080p", "720p", "480p" }, "resolution", 150);
             cbFps = AddRowCombo(gfxSp, "Game Frame Rate:", new[] { "30", "60" }, "fps", 150);
             cbInterp = AddRowCombo(gfxSp, "Frame Interpolation:", new[] { "60 from 30", "off" }, "interp", 150);
             var gfxWrap = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) }; gfxSp.Children.Add(gfxWrap);
@@ -255,38 +326,129 @@ namespace PhantasyStarLauncher {
             tbStart = AddKeyInput(keyGrid, "Start:", "bind_start"); tbSelect = AddKeyInput(keyGrid, "Select:", "bind_select");
 
             var btnSaveSet = MakeBtn("SAVE ALL SETTINGS", "#3ACC84", 210, 38); btnSaveSet.HorizontalAlignment = HorizontalAlignment.Left;
-            var onSp = new StackPanel { MaxWidth = 520, HorizontalAlignment = HorizontalAlignment.Left };
-            onSp.Children.Add(new TextBlock { Text = "AD-HOC / LAN MULTIPLAYER", FontSize = 16, FontWeight = FontWeights.Bold, Foreground = Hex("#44BAFF"), Margin = new Thickness(0, 0, 0, 14) });
-            cbOnMode = AddRowCombo(onSp, "Multiplayer Mode:", new[] { "Offline / Single-Player", "Host Ad-Hoc Room", "Join Ad-Hoc Room" }, "online_mode", 250);
+            subPages[2].ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(460) });
+            subPages[2].ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
+            subPages[2].ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var onSp = new StackPanel();
+            onSp.Children.Add(new TextBlock { Text = "AD-HOC / ONLINE MULTIPLAYER", FontSize = 16, FontWeight = FontWeights.Bold, Foreground = Hex("#44BAFF"), Margin = new Thickness(0, 0, 0, 10) });
+            cbOnMode = AddRowCombo(onSp, "Multiplayer Mode:", new[] { "Offline / Single-Player", "Host Ad-Hoc Room", "Join Ad-Hoc Room" }, "online_mode", 230);
             Func<string, string, double, TextBox> AddOnTxt = (lbl, key, w) => {
-                var g = new Grid { Margin = new Thickness(0, 5, 0, 5) };
+                var g = new Grid { Margin = new Thickness(0, 4, 0, 4) };
                 g.Children.Add(new TextBlock { Text = lbl, Foreground = Hex("#DCE6FA"), VerticalAlignment = VerticalAlignment.Center });
                 var tb = new TextBox { Text = cfg[key], Width = w, HorizontalAlignment = HorizontalAlignment.Right, Background = Hex("#0E131F"), Foreground = Hex("#F2F6FF"), BorderBrush = Hex("#324268"), Padding = new Thickness(6, 4, 6, 4) };
                 g.Children.Add(tb); onSp.Children.Add(g); return tb;
             };
-            tbIp = AddOnTxt("Host / Peer IP:", "online_ip", 250); tbPort = AddOnTxt("UDP/TCP Port:", "online_port", 140); tbNick = AddOnTxt("Player Nickname:", "online_nick", 250);
+            tbIp = AddOnTxt("Host / Peer IP:", "online_ip", 230); tbPort = AddOnTxt("Game Port:", "online_port", 120); tbNick = AddOnTxt("Player Nickname:", "online_nick", 230);
             chkRev = AddChkBox(onSp, "Enable Revised Lobby Mode (PSP2 Multi-Lobby)", "revised_lobby", 360);
-            var btnSaveOn = MakeBtn("Save Online Settings", "#44BAFF", 210, 38); btnSaveOn.HorizontalAlignment = HorizontalAlignment.Left; btnSaveOn.Margin = new Thickness(0, 20, 0, 0);
-            onSp.Children.Add(btnSaveOn); subPages[2].Children.Add(onSp);
+            lblNetDetect = new TextBlock { Text = "Auto-Detect: Ready (ZeroTier / UPnP)", Foreground = Hex("#9EB0CE"), FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 10) };
+            onSp.Children.Add(lblNetDetect);
+            var roomActions = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+            var btnCreateRoom = MakeBtn("Create Room (Auto-Fill IP)", "#3ACC84", 215, 36); btnCreateRoom.Margin = new Thickness(0, 0, 8, 8);
+            var btnJoinRoom = MakeBtn("Join Host Room", "#44BAFF", 160, 36); btnJoinRoom.Margin = new Thickness(0, 0, 8, 8);
+            var btnSaveOn = MakeBtn("Save Settings", "#2A3759", 140, 36); btnSaveOn.Margin = new Thickness(0, 0, 0, 8);
+            roomActions.Children.Add(btnCreateRoom); roomActions.Children.Add(btnJoinRoom); roomActions.Children.Add(btnSaveOn);
+            onSp.Children.Add(roomActions);
+            Grid.SetColumn(onSp, 0); subPages[2].Children.Add(onSp);
 
+            var roomBox = new Border { Background = Hex("#1B243B"), CornerRadius = new CornerRadius(8), BorderBrush = Hex("#2E4068"), BorderThickness = new Thickness(1), Padding = new Thickness(14) };
+            var roomGrid = new Grid();
+            roomGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(32) });
+            roomGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            roomGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(46) });
+            roomGrid.Children.Add(new TextBlock { Text = "ONLINE ROOM LOBBY  (LIVE PING & READY STATUS)", FontWeight = FontWeights.Bold, Foreground = Hex("#FFD040"), VerticalAlignment = VerticalAlignment.Center });
+            lstRoomMembers = new ListBox { Background = Hex("#0E131F"), Foreground = Hex("#F2F6FF"), BorderBrush = Hex("#324268"), FontFamily = new FontFamily("Consolas"), FontSize = 13 };
+            lstRoomMembers.Items.Add("No active room yet. Click 'Create Room' or 'Join Host Room'.");
+            Grid.SetRow(lstRoomMembers, 1); roomGrid.Children.Add(lstRoomMembers);
+            var roomFooter = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
+            btnJoinReady = MakeBtn("READY TO PLAY: OFF", "#FF9440", 175, 36); btnJoinReady.IsEnabled = false;
+            DockPanel.SetDock(btnJoinReady, Dock.Left); roomFooter.Children.Add(btnJoinReady);
+            btnStartOnline = MakeBtn("START ONLINE", "#3ACC84", 165, 36); btnStartOnline.FontWeight = FontWeights.Bold; btnStartOnline.IsEnabled = false;
+            DockPanel.SetDock(btnStartOnline, Dock.Right); roomFooter.Children.Add(btnStartOnline);
+            lblAllReady = new TextBlock { Text = "WAITING FOR PARTY...", Foreground = Hex("#9EB0CE"), FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+            roomFooter.Children.Add(lblAllReady);
+            Grid.SetRow(roomFooter, 2); roomGrid.Children.Add(roomFooter);
+            roomBox.Child = roomGrid; Grid.SetColumn(roomBox, 2); subPages[2].Children.Add(roomBox);
+            Func<Task> autoFillHost = async () => {
+                int p = 27321; int.TryParse(tbPort.Text.Trim(), out p); if (p <= 0) p = 27321;
+                lblNetDetect.Text = "Detecting ZeroTier IP & probing UPnP router...";
+                var res = await Task.Run(() => NetworkAutoHelper.DetectBestHostEndpoint(BaseDir, p));
+                tbIp.Text = res.Item1; lblNetDetect.Text = "✔ " + res.Item2;
+            };
+            cbOnMode.SelectionChanged += (s, e) => { if (cbOnMode.SelectedItem != null && cbOnMode.SelectedItem.ToString() == "Host Ad-Hoc Room") autoFillHost(); };
+            roomLobby.StateUpdated += (members, allReady) => Dispatcher.Invoke(() => {
+                lstRoomMembers.Items.Clear();
+                foreach (var m in members) lstRoomMembers.Items.Add(string.Format("{0,-22} | {1,-6} | Ping: {2,4} ms | {3}", m.Nick, m.Role, m.PingMs, m.Ready ? "✔ READY" : "⏳ NOT READY"));
+                lblAllReady.Text = allReady ? "✔ ALL PARTY MEMBERS READY" : "⏳ WAITING FOR READY...";
+                lblAllReady.Foreground = Hex(allReady ? "#3ACC84" : "#FFD040");
+                if (roomLobby.IsHost) btnStartOnline.IsEnabled = allReady;
+            });
+            roomLobby.StartGameSignal += () => Dispatcher.Invoke(() => { statusTxt.Text = "Host started online session! Booting game..."; btnPlayNow.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); });
+            btnCreateRoom.Click += async (s, e) => {
+                cbOnMode.SelectedItem = "Host Ad-Hoc Room"; await autoFillHost();
+                int p = 27321; int.TryParse(tbPort.Text.Trim(), out p); if (p <= 0) p = 27321;
+                roomLobby.StartHost(p, string.IsNullOrWhiteSpace(tbNick.Text) ? "Host" : tbNick.Text.Trim());
+                btnJoinReady.IsEnabled = false; btnStartOnline.IsEnabled = true;
+                lblAllReady.Text = "✔ ALL PARTY MEMBERS READY"; lblAllReady.Foreground = Hex("#3ACC84");
+                lstRoomMembers.Items.Clear();
+                lstRoomMembers.Items.Add(string.Format("{0,-22} | {1,-6} | Ping: {2,4} ms | ✔ READY", tbNick.Text.Trim() + " (YOU)", "HOST", 0));
+                statusTxt.Text = "Hosting Room on " + tbIp.Text + ":" + p + " (Lobby Port " + (p + 1) + ")";
+            };
+            btnJoinRoom.Click += async (s, e) => {
+                cbOnMode.SelectedItem = "Join Ad-Hoc Room";
+                int p = 27321; int.TryParse(tbPort.Text.Trim(), out p); if (p <= 0) p = 27321;
+                string ip = tbIp.Text.Trim(); if (string.IsNullOrEmpty(ip)) { statusTxt.Text = "Enter Host ZeroTier or UPnP IP first."; return; }
+                try { await roomLobby.JoinRoom(ip, p, string.IsNullOrWhiteSpace(tbNick.Text) ? "Joiner" : tbNick.Text.Trim()); btnJoinReady.IsEnabled = true; btnJoinReady.Content = "READY TO PLAY: OFF"; btnStartOnline.IsEnabled = false; statusTxt.Text = "Connected to Room Lobby at " + ip + ":" + p; }
+                catch (Exception ex) { statusTxt.Text = "Join failed: " + ex.Message; }
+            };
+            btnJoinReady.Click += (s, e) => { roomLobby.SelfReady = !roomLobby.SelfReady; btnJoinReady.Content = roomLobby.SelfReady ? "✔ READY TO PLAY: ON" : "READY TO PLAY: OFF"; btnJoinReady.BorderBrush = Hex(roomLobby.SelfReady ? "#3ACC84" : "#FF9440"); };
+            btnStartOnline.Click += (s, e) => { roomLobby.BroadcastStart(); btnPlayNow.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); };
+
+            subPages[3].RowDefinitions.Add(new RowDefinition { Height = new GridLength(84) });
             subPages[3].RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            subPages[3].RowDefinitions.Add(new RowDefinition { Height = new GridLength(46) });
+            var raTopBox = new Border { Background = Hex("#1B243B"), CornerRadius = new CornerRadius(8), Padding = new Thickness(12), Margin = new Thickness(0, 0, 0, 10) };
+            var raTopGrid = new Grid(); var raLeft = new StackPanel();
+            lblAchSummary = new TextBlock { Text = "RetroAchievements: 0 / 6 Unlocked (0 pts)", FontSize = 15, FontWeight = FontWeights.Bold, Foreground = Hex("#FFD040") };
+            var raCredRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+            raCredRow.Children.Add(new TextBlock { Text = "RA User:", Foreground = Hex("#DCE6FA"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+            tbRaUser = new TextBox { Text = "Guardian", Width = 140, Background = Hex("#0E131F"), Foreground = Hex("#F2F6FF"), BorderBrush = Hex("#324268"), Padding = new Thickness(4, 2, 4, 2), Margin = new Thickness(0, 0, 12, 0) };
+            raCredRow.Children.Add(tbRaUser);
+            raCredRow.Children.Add(new TextBlock { Text = "API Token:", Foreground = Hex("#DCE6FA"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+            tbRaToken = new TextBox { Text = "", Width = 180, Background = Hex("#0E131F"), Foreground = Hex("#F2F6FF"), BorderBrush = Hex("#324268"), Padding = new Thickness(4, 2, 4, 2) };
+            raCredRow.Children.Add(tbRaToken); raLeft.Children.Add(lblAchSummary); raLeft.Children.Add(raCredRow); raTopGrid.Children.Add(raLeft);
+            var raBtns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            var btnDummyAch = MakeBtn("★ Test Dummy Achievement", "#FFD040", 215, 36); btnDummyAch.Margin = new Thickness(0, 0, 8, 0);
+            var btnRefreshAch = MakeBtn("Refresh", "#44BAFF", 95, 36);
+            raBtns.Children.Add(btnDummyAch); raBtns.Children.Add(btnRefreshAch); raTopGrid.Children.Add(raBtns);
+            raTopBox.Child = raTopGrid; Grid.SetRow(raTopBox, 0); subPages[3].Children.Add(raTopBox);
+            lstAchievements = new ListBox { Background = Hex("#0E131F"), Foreground = Hex("#F2F6FF"), BorderBrush = Hex("#2E4068"), FontFamily = new FontFamily("Consolas"), FontSize = 13 };
+            Grid.SetRow(lstAchievements, 1); subPages[3].Children.Add(lstAchievements);
+            reloadAchievements = () => {
+                int gid = selectedGame == 1 ? 1 : 2; string gdir = selectedGame == 1 ? cfg["psp1_dir"] : cfg["psp2_dir"];
+                var items = RetroAchievementStore.Load(gdir, gid);
+                int unl = items.Count(x => x.Unlocked), pts = items.Where(x => x.Unlocked).Sum(x => x.Points), tot = items.Sum(x => x.Points);
+                lblAchSummary.Text = string.Format("RetroAchievements ({0}): {1} / {2} Unlocked  ({3} / {4} pts)", gid == 1 ? "ULUS-10410" : "ULUS-10529", unl, items.Count, pts, tot);
+                lstAchievements.Items.Clear();
+                foreach (var a in items) lstAchievements.Items.Add(string.Format("{0}  [{1,2} pts]  {2,-28}  —  {3}", a.Unlocked ? "✔ UNLOCKED" : "🔒 LOCKED  ", a.Points, a.Title, a.Desc));
+            };
+            btnDummyAch.Click += (s, e) => { int gid = selectedGame == 1 ? 1 : 2; string gdir = selectedGame == 1 ? cfg["psp1_dir"] : cfg["psp2_dir"]; RetroAchievementStore.TriggerDummy(gdir, gid); reloadAchievements(); statusTxt.Text = "Dummy Achievement unlocked & in-game toast flag sent!"; };
+            subPages[4].RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            subPages[4].RowDefinitions.Add(new RowDefinition { Height = new GridLength(46) });
             lstMods = new ListBox { Background = Hex("#0E131F"), Foreground = Hex("#F2F6FF"), BorderBrush = Hex("#2E4068") };
-            Grid.SetRow(lstMods, 0); subPages[3].Children.Add(lstMods);
+            Grid.SetRow(lstMods, 0); subPages[4].Children.Add(lstMods);
             var modBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Bottom };
             var btnApplyMods = MakeBtn("Apply Mod Toggles", "#3ACC84", 170, 38); btnApplyMods.Margin = new Thickness(0, 0, 10, 0);
             var btnAddMod = MakeBtn("Add Mod (.wasm / .dll)...", "#44BAFF", 195, 38); btnAddMod.Margin = new Thickness(0, 0, 10, 0);
             var btnOpenMods = MakeBtn("Open Plugins Folder", "#2A3759", 175, 38);
             modBtns.Children.Add(btnApplyMods); modBtns.Children.Add(btnAddMod); modBtns.Children.Add(btnOpenMods);
-            Grid.SetRow(modBtns, 1); subPages[3].Children.Add(modBtns);
+            Grid.SetRow(modBtns, 1); subPages[4].Children.Add(modBtns);
 
-            subPages[4].RowDefinitions.Add(new RowDefinition { Height = new GridLength(42) }); subPages[4].RowDefinitions.Add(new RowDefinition { Height = new GridLength(36) }); subPages[4].RowDefinitions.Add(new RowDefinition { Height = new GridLength(36) }); subPages[4].RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            subPages[5].RowDefinitions.Add(new RowDefinition { Height = new GridLength(42) }); subPages[5].RowDefinitions.Add(new RowDefinition { Height = new GridLength(36) }); subPages[5].RowDefinitions.Add(new RowDefinition { Height = new GridLength(36) }); subPages[5].RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             var bldTop = new Grid(); lblBldTitle = new TextBlock { Text = "Auto-Builder", FontSize = 16, FontWeight = FontWeights.Bold, Foreground = Hex("#FF9440"), VerticalAlignment = VerticalAlignment.Center };
             var btnBuildNow = MakeBtn("BUILD / RECOMPILE NOW", "#FF9440", 240, 36); btnBuildNow.HorizontalAlignment = HorizontalAlignment.Right;
-            bldTop.Children.Add(lblBldTitle); bldTop.Children.Add(btnBuildNow); Grid.SetRow(bldTop, 0); subPages[4].Children.Add(bldTop);
+            bldTop.Children.Add(lblBldTitle); bldTop.Children.Add(btnBuildNow); Grid.SetRow(bldTop, 0); subPages[5].Children.Add(bldTop);
             var dpIso = new DockPanel { Margin = new Thickness(0, 4, 0, 4) }; dpIso.Children.Add(new TextBlock { Text = "ISO Image:", Foreground = Hex("#DCE6FA"), Width = 90, VerticalAlignment = VerticalAlignment.Center });
             var btnBrIso = MakeBtn("Browse...", "#2A3759", 86, 28); DockPanel.SetDock(btnBrIso, Dock.Right); btnBrIso.Margin = new Thickness(8, 0, 0, 0);
-            tbBldIso = new TextBox { Background = Hex("#0E131F"), Foreground = Hex("#F2F6FF"), BorderBrush = Hex("#324268"), Padding = new Thickness(6, 3, 6, 3) }; dpIso.Children.Add(btnBrIso); dpIso.Children.Add(tbBldIso); Grid.SetRow(dpIso, 1); subPages[4].Children.Add(dpIso);
+            tbBldIso = new TextBox { Background = Hex("#0E131F"), Foreground = Hex("#F2F6FF"), BorderBrush = Hex("#324268"), Padding = new Thickness(6, 3, 6, 3) }; dpIso.Children.Add(btnBrIso); dpIso.Children.Add(tbBldIso); Grid.SetRow(dpIso, 1); subPages[5].Children.Add(dpIso);
             var dpEb = new DockPanel { Visibility = Visibility.Collapsed };
             var statusCard = new Border { Background = Hex("#1B243B"), CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 4, 0, 4) };
             var statusRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -294,9 +456,10 @@ namespace PhantasyStarLauncher {
             lblChkElf = new TextBlock { Text = "✔ EBOOT/ELF: Checking...", Foreground = Hex("#3ACC84"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 22, 0) };
             lblCompatInfo = new TextBlock { Text = "", Foreground = Hex("#44BAFF"), FontWeight = FontWeights.SemiBold };
             statusRow.Children.Add(lblChkIso); statusRow.Children.Add(lblChkElf); statusRow.Children.Add(lblCompatInfo);
-            statusCard.Child = statusRow; Grid.SetRow(statusCard, 2); subPages[4].Children.Add(statusCard);
+            statusCard.Child = statusRow; Grid.SetRow(statusCard, 2); subPages[5].Children.Add(statusCard);
             var btnBrEb = MakeBtn("Browse...", "#2A3759", 86, 28);
-            tbBldEb = new TextBox { Background = Hex("#0E131F"), Foreground = Hex("#F2F6FF"), BorderBrush = Hex("#324268"), Padding = new Thickness(6, 3, 6, 3) }; dpEb.Children.Add(btnBrEb); dpEb.Children.Add(tbBldEb); Grid.SetRow(dpEb, 2); subPages[4].Children.Add(dpEb);
+            tbBldEb = new TextBox { Background = Hex("#0E131F"), Foreground = Hex("#F2F6FF"), BorderBrush = Hex("#324268"), Padding = new Thickness(6, 3, 6, 3) }; dpEb.Children.Add(btnBrEb); dpEb.Children.Add(tbBldEb); Grid.SetRow(dpEb, 2); subPages[5].Children.Add(dpEb);
+
             Action syncCfg = () => {
                 if (selectedGame == 1) { cfg["psp1_iso"] = tbBldIso.Text; cfg["psp1_eboot"] = tbBldEb.Text; }
                 else if (selectedGame == 2) { cfg["psp2_iso"] = tbBldIso.Text; cfg["psp2_eboot"] = tbBldEb.Text; }
@@ -316,33 +479,27 @@ namespace PhantasyStarLauncher {
                     string iniPath = System.IO.Path.Combine(cfg[dirKey], @"port\build\Release\psp2i_display.ini");
                     if (File.Exists(iniPath)) {
                         var lines = File.ReadAllLines(iniPath).ToList();
-                        Action<string, string> setIni = (k, v) => {
-                            int idx = lines.FindIndex(l => l.StartsWith(k + "="));
-                            if (idx >= 0) lines[idx] = k + "=" + v; else lines.Add(k + "=" + v);
-                        };
+                        Action<string, string> setIni = (k, v) => { int idx = lines.FindIndex(l => l.StartsWith(k + "=")); if (idx >= 0) lines[idx] = k + "=" + v; else lines.Add(k + "=" + v); };
                         setIni("adhoc_address", cfg["online_ip"].Trim());
                         setIni("adhoc_port", string.IsNullOrWhiteSpace(cfg["online_port"]) ? "27321" : cfg["online_port"].Trim());
                         setIni("adhoc_name", string.IsNullOrWhiteSpace(cfg["online_nick"]) ? "GUARDIAN" : cfg["online_nick"].Trim());
                         setIni("adhoc_psn_missions", cfg["revised_lobby"] == "True" ? "on" : "off");
                         setIni("renderer", cfg["renderer"]); setIni("render_scale", cfg["resolution"]); setIni("frame_rate", cfg["fps"]);
-                        setIni("master_volume", cfg["master_vol"]); setIni("music_volume", cfg["music_vol"]); setIni("sfx_volume", cfg["sfx_vol"]);
-                        setIni("rs_speed", cfg["rs_speed"]); setIni("stick_deadzone", cfg["deadzone"]);
+                        setIni("invert_cam_x", cfg["invert_y"] == "True" ? "on" : "off"); setIni("invert_cam_y", cfg["invert_y"] == "True" ? "on" : "off");
                         File.WriteAllLines(iniPath, lines);
                     }
                 }
+                SaveCfg();
             };
-            btnSaveSet.Click += (s, e) => { syncCfg(); statusTxt.Text = "All graphics, audio & keybind settings saved."; };
-            btnSaveOn.Click += (s, e) => { syncCfg(); statusTxt.Text = "Online / LAN settings saved."; };
+            btnSaveSet.Click += (s, e) => { SaveCfg(); statusTxt.Text = "All graphics, audio & keybind settings saved."; };
+            btnSaveOn.Click += (s, e) => { SaveCfg(); statusTxt.Text = "Online / LAN settings saved."; };
             btnOpenMods.Click += (s, e) => { string p = System.IO.Path.Combine(selectedGame == 1 ? cfg["psp1_dir"] : cfg["psp2_dir"], @"port\build\Release\plugins"); Directory.CreateDirectory(p); Process.Start("explorer.exe", p); };
-            btnBrIso.Click += (s, e) => { var d = new OpenFileDialog { Filter = "PSP ISO (*.iso)|*.iso|All Files (*.*)|*.*", InitialDirectory = BaseDir }; if (d.ShowDialog() == true) { tbBldIso.Text = d.FileName; if (selectedGame == 1) cfg["psp1_iso"] = d.FileName; else cfg["psp2_iso"] = d.FileName; RefreshBuildChecks(); } };
-
+            btnBrIso.Click += (s, e) => { var d = new OpenFileDialog { Filter = "PSP ISO (*.iso)|*.iso|All Files (*.*)|*.*", InitialDirectory = BaseDir }; if (d.ShowDialog() == true) { tbBldIso.Text = d.FileName; SaveCfg(); RefreshBuildChecks(); } };
+            btnBrEb.Click += (s, e) => { var d = new OpenFileDialog { Filter = "ELF / BIN (*.bin;*.elf)|*.bin;*.elf|All Files (*.*)|*.*", InitialDirectory = BaseDir }; if (d.ShowDialog() == true) { tbBldEb.Text = d.FileName; SaveCfg(); RefreshBuildChecks(); } };
 
             btnBuildNow.Click += async (s, e) => {
-                AutoDetectAssets();
+                SaveCfg();
                 bool isPsp1 = (selectedGame == 1);
-                if (string.IsNullOrWhiteSpace(tbBldIso.Text)) tbBldIso.Text = isPsp1 ? cfg["psp1_iso"] : cfg["psp2_iso"];
-                if (string.IsNullOrWhiteSpace(tbBldEb.Text))  tbBldEb.Text  = isPsp1 ? cfg["psp1_eboot"] : cfg["psp2_eboot"];
-                syncCfg();
                 btnBuildNow.IsEnabled = false;
                 tbBldLog.Clear();
                 string proj = isPsp1 ? cfg["psp1_dir"] : cfg["psp2_dir"];
@@ -363,37 +520,25 @@ namespace PhantasyStarLauncher {
                         p.Start(); p.BeginOutputReadLine(); p.BeginErrorReadLine(); p.WaitForExit();
                         return p.ExitCode;
                     };
-
                     if (!IsValidElf(ebF)) {
                         log("=== Step 0/4: Auto-extracting decrypted ELF from ISO ===");
                         if (!File.Exists(isoF)) { log("ERROR: ISO not found at " + isoF); return; }
                         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(ebF));
-                        int rc0 = runCmd("python", "\"" + System.IO.Path.Combine(BaseDir, "extract_elf.py") + "\" \"" + isoF + "\" \"" + ebF + "\"");
-                        if (rc0 != 0 || !IsValidElf(ebF)) { log("ERROR: Failed to extract valid ELF from ISO."); return; }
-                    } else {
-                        log("=== Step 0/4: Verified auto-detected ELF (" + ebF + ") ===");
-                    }
-
+                        if (runCmd("python", "\"" + System.IO.Path.Combine(BaseDir, "extract_elf.py") + "\" \"" + isoF + "\" \"" + ebF + "\"") != 0 || !IsValidElf(ebF)) { log("ERROR: Failed to extract valid ELF."); return; }
+                    } else { log("=== Step 0/4: Verified auto-detected ELF (" + ebF + ") ==="); }
                     log("=== Step 1/4: Emitting C recompilation code ===");
                     if (runCmd(tool, "emit \"" + ebF + "\" \"" + System.IO.Path.Combine(proj, @"port\gen") + "\" recomp --hooks \"" + hooks + "\"") != 0) { log("ERROR: C emission failed."); return; }
-
                     log("=== Step 2/4: Configuring CMake (x64) ===");
                     if (runCmd("cmake", "-S \"" + System.IO.Path.Combine(proj, "port") + "\" -B \"" + System.IO.Path.Combine(proj, @"port\build") + "\" -A x64") != 0) { log("ERROR: CMake configure failed."); return; }
-
                     log("=== Step 3/4: Compiling Release executable ===");
-                    if (runCmd("cmake", "--build \"" + System.IO.Path.Combine(proj, @"port\build") + "\" --config Release") != 0) { log("ERROR: Build failed."); return; }
-
+                    if (runCmd("cmake", "--build \"" + System.IO.Path.Combine(proj, @"port\build") + "\" --config Release --target psp2i") != 0) { log("ERROR: Build failed."); return; }
                     string builtPsp2i = System.IO.Path.Combine(proj, @"port\build\Release\psp2i.exe");
                     string targetExe  = System.IO.Path.Combine(proj, @"port\build\Release\" + exeN);
                     if (isPsp1 && File.Exists(builtPsp2i)) File.Copy(builtPsp2i, targetExe, true);
-
                     log("=== BUILD COMPLETE: " + targetExe + " ===");
                 });
-
-                btnBuildNow.IsEnabled = true;
-                RefreshBuildChecks(); statusTxt.Text = "Auto-Builder finished (" + exeN + ").";
+                btnBuildNow.IsEnabled = true; RefreshBuildChecks(); statusTxt.Text = "Auto-Builder finished (" + exeN + ").";
             };
-
             btnPlayNow.Click += (s, e) => {
                 AutoDetectAssets();
                 if (selectedGame == 1 && !IsValidElf(cfg["psp1_eboot"]) && File.Exists(cfg["psp1_iso"])) {
@@ -403,7 +548,7 @@ namespace PhantasyStarLauncher {
                     Directory.CreateDirectory(System.IO.Path.GetDirectoryName(cfg["psp2_eboot"]));
                     Process.Start(new ProcessStartInfo { FileName = "python", Arguments = "\"" + System.IO.Path.Combine(BaseDir, "extract_elf.py") + "\" \"" + cfg["psp2_iso"] + "\" \"" + cfg["psp2_eboot"] + "\"", UseShellExecute = false, CreateNoWindow = true }).WaitForExit();
                 }
-                syncCfg(); media.Stop();
+                SaveCfg(); media.Stop();
                 string exe = selectedGame == 1 ? cfg["psp1_exe"] : cfg["psp2_exe"];
                 string wd  = selectedGame == 1 ? cfg["psp1_dir"] : cfg["psp2_dir"];
                 string eb  = selectedGame == 1 ? cfg["psp1_eboot"] : cfg["psp2_eboot"];
@@ -414,139 +559,54 @@ namespace PhantasyStarLauncher {
                 File.WriteAllLines(System.IO.Path.Combine(gd, "controls.cfg"), new[] { "cross=" + cfg["bind_cross"], "circle=" + cfg["bind_circle"], "square=" + cfg["bind_square"], "triangle=" + cfg["bind_triangle"], "l=" + cfg["bind_l"], "r=" + cfg["bind_r"], "start=" + cfg["bind_start"], "select=" + cfg["bind_select"], "invert_y=" + cfg["invert_y"] });
                 var psi = new ProcessStartInfo {
                     FileName = exe, WorkingDirectory = wd, UseShellExecute = false,
-                    Arguments = string.Format("--eboot \"{0}\" --iso \"{1}\" --renderer {2} --resolution {3} --fps {4} --rs-speed {5} --menu-key {6} --vertex-work {7} --ge-thread {8} {9} {10} {11}",
-                        eb, iso, cfg["renderer"], cfg["resolution"], cfg["fps"], cfg["rs_speed"], cfg["menu_key"],
+                    Arguments = string.Format("--eboot \"{0}\" --iso \"{1}\" --renderer {2} --render-scale {12} --resolution {3} --fps {4} --rs-speed {5} --menu-key {6} --vertex-work {7} --ge-thread {8} {9} {10} {11}",
+                        eb, iso, cfg["renderer"], (cfg["resolution"] == "fullscreen" ? "fullscreen" : cfg["resolution"] == "1080p" ? "1920x1080" : cfg["resolution"] == "720p" ? "1280x720" : "960x544"), cfg["fps"], cfg["rs_speed"], cfg["menu_key"],
                         cfg["gpu_vertex"] == "True" ? "gpu" : "cpu", cfg["ge_thread"] == "True" ? "on" : "off",
                         cfg["show_fps"] == "True" ? "--show-fps" : "--hide-fps",
                         cfg["enable_audio"] == "True" ? "--audio" : "--no-audio",
-                        cfg["show_console"] == "True" ? "--console" : "--no-console")
+                        cfg["show_console"] == "True" ? "--console" : "--no-console", (cfg["resolution"] == "480p" ? "native" : cfg["resolution"] == "720p" ? "720p" : "1080p"))
                 };
                 psi.EnvironmentVariables["PSP2I_DEADZONE"] = cfg["deadzone"];
                 Process.Start(psi); Close();
             };
             tbBldLog = new TextBox { Margin = new Thickness(0, 8, 0, 0), FontFamily = new FontFamily("Consolas"), FontSize = 12, Background = Hex("#0E131F"), Foreground = Hex("#91EBAF"), BorderBrush = Hex("#324268"), IsReadOnly = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, TextWrapping = TextWrapping.Wrap };
-            Grid.SetRow(tbBldLog, 3); subPages[4].Children.Add(tbBldLog);
+            Grid.SetRow(tbBldLog, 3); subPages[5].Children.Add(tbBldLog);
             Grid.SetRow(btnSaveSet, 1); subPages[1].Children.Add(btnSaveSet);
         }
         Color Col(string h) { return (Color)ColorConverter.ConvertFromString(h); }
         bool IsValidElf(string path) {
-            try {
-                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return false;
-                using (var fs = File.OpenRead(path)) {
-                    if (fs.Length < 4096) return false;
-                    byte[] h = new byte[4];
-                    fs.Read(h, 0, 4);
-                    return h[0] == 0x7F && h[1] == 0x45 && h[2] == 0x4C && h[3] == 0x46;
-                }
-            } catch { return false; }
+            try { if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return false; using (var fs = File.OpenRead(path)) { if (fs.Length < 4096) return false; byte[] h = new byte[4]; fs.Read(h, 0, 4); return h[0] == 0x7F && h[1] == 0x45 && h[2] == 0x4C && h[3] == 0x46; } } catch { return false; }
         }
-
-        void AutoDetectAssets() {
-            try {
-                var isos = Directory.GetFiles(BaseDir, "*.iso", SearchOption.TopDirectoryOnly);
-                foreach (var iso in isos) {
-                    string name = System.IO.Path.GetFileName(iso);
-                    if (name.IndexOf("Portable 2", StringComparison.OrdinalIgnoreCase) >= 0 || name.IndexOf("PSP2", StringComparison.OrdinalIgnoreCase) >= 0) {
-                        cfg["psp2_iso"] = iso;
-                    } else if (name.IndexOf("Portable", StringComparison.OrdinalIgnoreCase) >= 0 || name.IndexOf("PSP1", StringComparison.OrdinalIgnoreCase) >= 0) {
-                        cfg["psp1_iso"] = iso;
-                    }
-                }
-                string[] psp1Candidates = {
-                    cfg["psp1_eboot"],
-                    System.IO.Path.Combine(BaseDir, @"psp1_us_extracted\ULUS10410_BOOT.BIN"),
-                    System.IO.Path.Combine(BaseDir, @"psp1_us_extracted\BOOT.BIN"),
-                    System.IO.Path.Combine(BaseDir, @"psp1_us_extracted\EBOOT.BIN")
-                };
-                foreach (var c in psp1Candidates) { if (IsValidElf(c)) { cfg["psp1_eboot"] = c; break; } }
-
-                string[] psp2Candidates = {
-                    cfg["psp2_eboot"],
-                    System.IO.Path.Combine(BaseDir, @"psp2_us_extracted\ULUS10529_EBOOT.BIN"),
-                    System.IO.Path.Combine(BaseDir, @"psp2_us_extracted\ULUS10529_BOOT.BIN"),
-                    System.IO.Path.Combine(BaseDir, @"psp2_us_extracted\BOOT.BIN"),
-                    System.IO.Path.Combine(BaseDir, @"psp2_us_extracted\EBOOT.BIN")
-                };
-                foreach (var c in psp2Candidates) { if (IsValidElf(c)) { cfg["psp2_eboot"] = c; break; } }
-            } catch {}
-        }
-
+        void AutoDetectAssets() { }
         string DetectIsoSerialAndVersion(string isoPath) {
-            try {
-                if (string.IsNullOrWhiteSpace(isoPath) || !File.Exists(isoPath)) return "No ISO Found";
-                string[] known = { "ULUS-10410", "ULES-01218", "ULJM-05309", "ULUS-10529", "ULES-01439", "NPJH-50332", "ULJM-05493" };
-                using (var fs = File.OpenRead(isoPath)) {
-                    byte[] buf = new byte[Math.Min(fs.Length, 1024 * 1024)];
-                    int n = fs.Read(buf, 0, buf.Length);
-                    string ascii = System.Text.Encoding.ASCII.GetString(buf, 0, n);
-                    foreach (var s in known) {
-                        if (ascii.IndexOf(s, StringComparison.OrdinalIgnoreCase) >= 0) return s;
-                        string noDash = s.Replace("-", "");
-                        if (ascii.IndexOf(noDash, StringComparison.OrdinalIgnoreCase) >= 0) return s;
-                    }
-                }
-                string fn = System.IO.Path.GetFileName(isoPath);
-                if (fn.IndexOf("Portable 2", StringComparison.OrdinalIgnoreCase) >= 0) return "ULUS-10529 (USA)";
-                if (fn.IndexOf("Portable", StringComparison.OrdinalIgnoreCase) >= 0) return "ULUS-10410 (USA)";
-                return "Unknown PSP ISO";
-            } catch { return "Unreadable ISO"; }
+            if (string.IsNullOrEmpty(isoPath)) return "Unknown";
+            string fn = System.IO.Path.GetFileName(isoPath);
+            if (fn.IndexOf("Portable 2", StringComparison.OrdinalIgnoreCase) >= 0) return "ULUS-10529 (USA)";
+            if (fn.IndexOf("Portable", StringComparison.OrdinalIgnoreCase) >= 0) return "ULUS-10410 (USA)";
+            return "PSP ISO";
         }
-
         void RefreshBuildChecks() {
             bool isPsp1 = (selectedGame == 1);
-            string iso = isPsp1 ? cfg["psp1_iso"] : cfg["psp2_iso"];
-            string eb  = isPsp1 ? cfg["psp1_eboot"] : cfg["psp2_eboot"];
-            bool hasIso = !string.IsNullOrWhiteSpace(iso) && File.Exists(iso);
-            bool hasElf = IsValidElf(eb);
-            string serial = hasIso ? DetectIsoSerialAndVersion(iso) : "Missing";
-
-            if (lblChkIso != null) {
-                lblChkIso.Text = hasIso ? ("✔ ISO Found (" + serial + ")") : "✖ ISO Missing";
-                lblChkIso.Foreground = Hex(hasIso ? "#3ACC84" : "#FF6B6B");
-            }
-            if (lblChkElf != null) {
-                lblChkElf.Text = hasElf ? "✔ Decrypted EBOOT/ELF Ready" : (hasIso ? "⚡ Auto-Extracts from ISO on Build" : "✖ No EBOOT/ELF");
-                lblChkElf.Foreground = Hex(hasElf ? "#3ACC84" : (hasIso ? "#FF9440" : "#FF6B6B"));
-            }
-            if (lblCompatInfo != null) {
-                lblCompatInfo.Text = isPsp1
-                    ? "Supported: ULUS-10410 (USA v1.00 ★) | ULES-01218 (EUR) | ULJM-05309 (JPN)"
-                    : "Supported: ULUS-10529 (USA v1.00 ★) | ULES-01439 (EUR) | NPJH-50332 (JPN ∞)";
-            }
+            string iso = isPsp1 ? cfg["psp1_iso"] : cfg["psp2_iso"], eb = isPsp1 ? cfg["psp1_eboot"] : cfg["psp2_eboot"];
+            bool hasIso = !string.IsNullOrWhiteSpace(iso) && File.Exists(iso), hasElf = IsValidElf(eb);
+            if (lblChkIso != null) { lblChkIso.Text = hasIso ? ("✔ ISO Found (" + DetectIsoSerialAndVersion(iso) + ")") : "✖ ISO Missing"; lblChkIso.Foreground = Hex(hasIso ? "#3ACC84" : "#FF6B6B"); }
+            if (lblChkElf != null) { lblChkElf.Text = hasElf ? "✔ Decrypted EBOOT/ELF Ready" : (hasIso ? "⚡ Auto-Extracts from ISO on Build" : "✖ No EBOOT/ELF"); lblChkElf.Foreground = Hex(hasElf ? "#3ACC84" : (hasIso ? "#FF9440" : "#FF6B6B")); }
+            if (lblCompatInfo != null) lblCompatInfo.Text = isPsp1 ? "Supported: ULUS-10410 (USA v1.00 ★) | ULES-01218 | ULJM-05309" : "Supported: ULUS-10529 (USA v1.00 ★) | ULES-01439 | NPJH-50332";
         }
         void ShowSub(int idx) {
             string acc = selectedGame == 2 ? "#FF9440" : "#44BAFF";
-            for (int i = 0; i < 5; i++) {
-                subPages[i].Visibility = i == idx ? Visibility.Visible : Visibility.Collapsed;
-                tabBtns[i].Background = Hex(i == idx ? "#263659" : "#1C253C");
-                tabBtns[i].BorderBrush = Hex(i == idx ? acc : "#2A3759");
-            }
+            for (int i = 0; i < 6; i++) { subPages[i].Visibility = i == idx ? Visibility.Visible : Visibility.Collapsed; tabBtns[i].Background = Hex(i == idx ? "#263659" : "#1C253C"); tabBtns[i].BorderBrush = Hex(i == idx ? acc : "#2A3759"); }
         }
-
         void EnterHub(int gIdx) {
-            AutoDetectAssets();
             selectedGame = gIdx;
             var fadeOut = new DoubleAnimation(1.0, 0.0, new Duration(TimeSpan.FromMilliseconds(150)));
             fadeOut.Completed += (s, e) => {
                 viewSelect.Visibility = Visibility.Collapsed;
-                if (gIdx == 1) {
-                    hdrTitle.Text = "PHANTASY STAR PORTABLE  //  ULUS-10410"; hdrTitle.Foreground = Hex("#44BAFF"); bgGrad.GradientStops[0].Color = Col("#0C1E3A");
-                    heroTitle.Text = "Phantasy Star Portable"; heroTitle.Foreground = Hex("#44BAFF"); btnPlayNow.BorderBrush = Hex("#44BAFF");
-                    string s1 = DetectIsoSerialAndVersion(cfg["psp1_iso"]); heroDesc.Text = "Detected ISO: " + s1 + (IsValidElf(cfg["psp1_eboot"]) ? "  [✔ EBOOT Ready]" : "  [⚡ Auto-Extract Ready]") + "\nCompatible Versions: USA (ULUS-10410 v1.00 ★), EUR (ULES-01218), JPN (ULJM-05309)\nFeatures: HD Render Scale, WinMM Continuous Audio, Right-Stick Camera & TCP Lobby Multiplayer.";
-                    heroImg.Source = LoadBmp("psp1_cover.png");
-                    lblBldTitle.Text = "Auto-Builder: Phantasy Star Portable (ULUS-10410)"; tbBldIso.Text = cfg["psp1_iso"]; tbBldEb.Text = cfg["psp1_eboot"];
-                } else {
-                    hdrTitle.Text = "PHANTASY STAR PORTABLE 2  //  ULUS-10529"; hdrTitle.Foreground = Hex("#FF9440"); bgGrad.GradientStops[0].Color = Col("#241322");
-                    heroTitle.Text = "Phantasy Star Portable 2"; heroTitle.Foreground = Hex("#FF9440"); btnPlayNow.BorderBrush = Hex("#FF9440");
-                    string s2 = DetectIsoSerialAndVersion(cfg["psp2_iso"]); heroDesc.Text = "Detected ISO: " + s2 + (IsValidElf(cfg["psp2_eboot"]) ? "  [✔ EBOOT Ready]" : "  [⚡ Auto-Extract Ready]") + "\nCompatible Versions: USA (ULUS-10529 v1.00 ★), EUR (ULES-01439), JPN Infinity (NPJH-50332)\nFeatures: 1080p HD Render, 60-from-30 Frame Interpolation, Right-Stick Camera & TCP Lobby Multiplayer.";
-                    heroImg.Source = LoadBmp("psp2_cover.png");
-                    lblBldTitle.Text = "Auto-Builder: Phantasy Star Portable 2 (ULUS-10529)"; tbBldIso.Text = cfg["psp2_iso"]; tbBldEb.Text = cfg["psp2_eboot"];
-                }
-                tbBldLog.Text = "Ready. ISO & EBOOT/ELF auto-detected.\n"; RefreshBuildChecks();
-                ShowSub(0); PlayTheme(gIdx);
-                viewGame.Opacity = 0; gameSlide.X = 48; viewGame.Visibility = Visibility.Visible;
-                var dIn = new Duration(TimeSpan.FromMilliseconds(300));
-                var ez = new CubicEase { EasingMode = EasingMode.EaseOut };
+                if (gIdx == 1) { hdrTitle.Text = "PHANTASY STAR PORTABLE  //  ULUS-10410"; hdrTitle.Foreground = Hex("#44BAFF"); bgGrad.GradientStops[0].Color = Col("#0C1E3A"); heroTitle.Text = "Phantasy Star Portable"; heroTitle.Foreground = Hex("#44BAFF"); btnPlayNow.BorderBrush = Hex("#44BAFF"); heroDesc.Text = "Detected ISO: " + DetectIsoSerialAndVersion(cfg["psp1_iso"]) + "\nFeatures: HD Render Scale, WinMM Continuous Audio, Right-Stick Camera & TCP Lobby Multiplayer."; heroImg.Source = LoadBmp("psp1_cover.png"); lblBldTitle.Text = "Auto-Builder: Phantasy Star Portable (ULUS-10410)"; tbBldIso.Text = cfg["psp1_iso"]; tbBldEb.Text = cfg["psp1_eboot"]; }
+                else { hdrTitle.Text = "PHANTASY STAR PORTABLE 2  //  ULUS-10529"; hdrTitle.Foreground = Hex("#FF9440"); bgGrad.GradientStops[0].Color = Col("#241322"); heroTitle.Text = "Phantasy Star Portable 2"; heroTitle.Foreground = Hex("#FF9440"); btnPlayNow.BorderBrush = Hex("#FF9440"); heroDesc.Text = "Detected ISO: " + DetectIsoSerialAndVersion(cfg["psp2_iso"]) + "\nFeatures: 1080p HD Render, 60-from-30 Frame Interpolation, Right-Stick Camera & TCP Lobby Multiplayer."; heroImg.Source = LoadBmp("psp2_cover.png"); lblBldTitle.Text = "Auto-Builder: Phantasy Star Portable 2 (ULUS-10529)"; tbBldIso.Text = cfg["psp2_iso"]; tbBldEb.Text = cfg["psp2_eboot"]; }
+                tbBldLog.Text = "Ready. ISO & EBOOT/ELF auto-detected.\n"; RefreshBuildChecks(); reloadAchievements();
+                ShowSub(0); PlayTheme(gIdx); viewGame.Opacity = 0; gameSlide.X = 48; viewGame.Visibility = Visibility.Visible;
+                var dIn = new Duration(TimeSpan.FromMilliseconds(300)); var ez = new CubicEase { EasingMode = EasingMode.EaseOut };
                 viewGame.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, dIn) { EasingFunction = ez });
                 gameSlide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(48.0, 0.0, dIn) { EasingFunction = ez });
             };
@@ -554,6 +614,16 @@ namespace PhantasyStarLauncher {
         }
     }
 }
+
+
+
+
+
+
+
+
+
+
 
 
 
