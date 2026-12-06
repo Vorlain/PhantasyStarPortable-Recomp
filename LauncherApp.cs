@@ -35,20 +35,6 @@ namespace PhantasyStarLauncher {
         }
     }
 
-    public class DiscordRpcService {
-        NamedPipeClientStream pipe; string lastGame = ""; long startEpoch = 0;
-        public void Update(string g, string d, string st) {
-            try {
-                if (string.IsNullOrEmpty(g)) { if (pipe != null) { try { pipe.Dispose(); } catch { } pipe = null; lastGame = ""; } return; }
-                if (pipe == null || !pipe.IsConnected) { pipe = new NamedPipeClientStream(".", "discord-ipc-0", PipeDirection.InOut, PipeOptions.Asynchronous); pipe.Connect(150); Send(0, "{\"v\":1,\"client_id\":\"1314589201442078720\"}"); Read(); }
-                if (lastGame != g) { lastGame = g; startEpoch = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds; }
-                string k = g.Contains("2") ? "psp2" : "psp1";
-                Send(1, "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":" + Process.GetCurrentProcess().Id + ",\"activity\":{\"details\":\"" + d + "\",\"state\":\"" + st + "\",\"timestamps\":{\"start\":" + startEpoch + "},\"assets\":{\"large_image\":\"" + k + "\",\"large_text\":\"" + g + "\"}}},\"nonce\":\"" + Guid.NewGuid() + "\"}");
-            } catch { if (pipe != null) { try { pipe.Dispose(); } catch { } pipe = null; } }
-        }
-        void Send(int op, string j) { byte[] b = Encoding.UTF8.GetBytes(j), h = new byte[8]; BitConverter.GetBytes(op).CopyTo(h, 0); BitConverter.GetBytes(b.Length).CopyTo(h, 4); pipe.Write(h, 0, 8); pipe.Write(b, 0, b.Length); pipe.Flush(); }
-        void Read() { byte[] h = new byte[8]; if (pipe.Read(h, 0, 8) == 8) { int l = BitConverter.ToInt32(h, 4); if (l > 0 && l < 65536) pipe.Read(new byte[l], 0, l); } }
-    }
     public static class SteamShortcutHelper {
         static uint Crc(string s) { uint c = 0xFFFFFFFFu; foreach (byte b in Encoding.UTF8.GetBytes(s)) { c ^= b; for (int i = 0; i < 8; i++) c = (c & 1) != 0 ? (c >> 1) ^ 0xEDB88320u : c >> 1; } return ~c; }
         public static string AddBothGamesToSteam(string artDir, string p1Dir, string p2Dir) {
@@ -105,8 +91,6 @@ namespace PhantasyStarLauncher {
         TranslateTransform gameSlide = new TranslateTransform(48, 0);
         Button[] tabBtns = new Button[6];
         RoomLobbyClient roomLobby = new RoomLobbyClient();
-        DiscordRpcService discordRpc = new DiscordRpcService();
-        DispatcherTimer discordTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         ListBox lstRoomMembers, lstAchievements;
         TextBlock lblNetDetect, lblAllReady, lblAchSummary;
         TextBox tbRaUser, tbRaToken;
@@ -165,8 +149,7 @@ namespace PhantasyStarLauncher {
         }
         public MainWindow() {
             LoadCfg();
-                        discordTimer.Tick += (s, e) => { bool p2 = Process.GetProcessesByName("psp2i").Length > 0, p1 = !p2 && Process.GetProcessesByName("psp1").Length > 0; if (p2) discordRpc.Update("Phantasy Star Portable 2", "Clad-6 - 1080p HD PC Recomp", cfg["online_mode"]); else if (p1) discordRpc.Update("Phantasy Star Portable", "Guardians Colony - 1080p HD PC Recomp", cfg["online_mode"]); else discordRpc.Update(selectedGame == 1 ? "Phantasy Star Portable" : "Phantasy Star Portable 2", "In Launcher • Configuring HD & Online", cfg["online_mode"]); }; discordTimer.Start();
-            Title = "Phantasy Star Portable - PC Recompilation Launcher"; Width = 1280; Height = 780; MinWidth = 1040; MinHeight = 680;
+                        Title = "Phantasy Star Portable - PC Recompilation Launcher"; Width = 1280; Height = 780; MinWidth = 1040; MinHeight = 680;
             WindowStartupLocation = WindowStartupLocation.CenterScreen; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.CanResize; ShowInTaskbar = true; Background = Hex("#0A0E18");
             string icoPath = System.IO.Path.Combine(ArtDir, "launcher.ico"); if (File.Exists(icoPath)) Icon = new BitmapImage(new Uri(icoPath));
             var rootBorder = new Border { BorderBrush = Hex("#2A3A5E"), BorderThickness = new Thickness(1.5) };
