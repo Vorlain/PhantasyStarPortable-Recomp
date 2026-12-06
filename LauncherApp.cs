@@ -10,7 +10,6 @@ using System.IO.Pipes;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Threading;
-using Microsoft.Win32;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -53,7 +52,7 @@ namespace PhantasyStarLauncher {
     public static class SteamShortcutHelper {
         static uint Crc(string s) { uint c = 0xFFFFFFFFu; foreach (byte b in Encoding.UTF8.GetBytes(s)) { c ^= b; for (int i = 0; i < 8; i++) c = (c & 1) != 0 ? (c >> 1) ^ 0xEDB88320u : c >> 1; } return ~c; }
         public static string AddBothGamesToSteam(string artDir, string p1Dir, string p2Dir) {
-            string sp = ((Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null) as string) ?? @"C:\Program Files (x86)\Steam").Replace('/', '\\');
+            string sp = Directory.Exists(@"C:\Program Files (x86)\Steam") ? @"C:\Program Files (x86)\Steam" : (Directory.Exists(@"D:\Steam") ? @"D:\Steam" : @"C:\Steam");
             string ud = System.IO.Path.Combine(sp, "userdata"); if (!Directory.Exists(ud)) return "Steam userdata not found.";
             var dirs = Directory.GetDirectories(ud).Where(d => System.IO.Path.GetFileName(d).All(char.IsDigit) && System.IO.Path.GetFileName(d) != "0").ToArray();
             var gms = new[] {
@@ -166,8 +165,7 @@ namespace PhantasyStarLauncher {
         }
         public MainWindow() {
             LoadCfg();
-            try { string p1e = System.IO.Path.Combine(cfg["psp1_dir"], @"port\build\Release\psp1.exe"), p2e = System.IO.Path.Combine(cfg["psp2_dir"], @"port\build\Release\psp2i.exe"); Registry.SetValue(@"HKEY_CURRENT_USER\Software\Microsoft\DirectX\UserGpuPreferences", p1e, "GpuPreference=2;"); Registry.SetValue(@"HKEY_CURRENT_USER\Software\Microsoft\DirectX\UserGpuPreferences", p2e, "GpuPreference=2;"); } catch { }
-            discordTimer.Tick += (s, e) => { bool p2 = Process.GetProcessesByName("psp2i").Length > 0, p1 = !p2 && Process.GetProcessesByName("psp1").Length > 0; if (p2) discordRpc.Update("Phantasy Star Portable 2", "Clad-6 - 1080p HD PC Recomp", cfg["online_mode"]); else if (p1) discordRpc.Update("Phantasy Star Portable", "Guardians Colony - 1080p HD PC Recomp", cfg["online_mode"]); else discordRpc.Update(selectedGame == 1 ? "Phantasy Star Portable" : "Phantasy Star Portable 2", "In Launcher • Configuring HD & Online", cfg["online_mode"]); }; discordTimer.Start();
+                        discordTimer.Tick += (s, e) => { bool p2 = Process.GetProcessesByName("psp2i").Length > 0, p1 = !p2 && Process.GetProcessesByName("psp1").Length > 0; if (p2) discordRpc.Update("Phantasy Star Portable 2", "Clad-6 - 1080p HD PC Recomp", cfg["online_mode"]); else if (p1) discordRpc.Update("Phantasy Star Portable", "Guardians Colony - 1080p HD PC Recomp", cfg["online_mode"]); else discordRpc.Update(selectedGame == 1 ? "Phantasy Star Portable" : "Phantasy Star Portable 2", "In Launcher • Configuring HD & Online", cfg["online_mode"]); }; discordTimer.Start();
             Title = "Phantasy Star Portable - PC Recompilation Launcher"; Width = 1280; Height = 780; MinWidth = 1040; MinHeight = 680;
             WindowStartupLocation = WindowStartupLocation.CenterScreen; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.CanResize; ShowInTaskbar = true; Background = Hex("#0A0E18");
             string icoPath = System.IO.Path.Combine(ArtDir, "launcher.ico"); if (File.Exists(icoPath)) Icon = new BitmapImage(new Uri(icoPath));
