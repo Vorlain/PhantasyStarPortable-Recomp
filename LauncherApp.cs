@@ -1,12 +1,5 @@
 using System;
 using System.Reflection;
-[assembly: AssemblyTitle("Phantasy Star Portable Launcher")]
-[assembly: AssemblyDescription("Unified WPF Launcher and Auto-Builder for Phantasy Star Portable 1 & 2")]
-[assembly: AssemblyCompany("Vorlain")]
-[assembly: AssemblyProduct("PhantasyStarPortable-Recomp")]
-[assembly: AssemblyCopyright("Copyright (c) 2026 Vorlain")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -27,6 +20,13 @@ using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 
+[assembly: AssemblyTitle("Phantasy Star Portable Launcher")]
+[assembly: AssemblyDescription("Unified WPF Launcher and Auto-Builder for Phantasy Star Portable 1 & 2")]
+[assembly: AssemblyCompany("Vorlain")]
+[assembly: AssemblyProduct("PhantasyStarPortable-Recomp")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 Vorlain")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 namespace PhantasyStarLauncher {
     public class App : Application {
         [STAThread]
