@@ -145,7 +145,6 @@ void ra_update(const uint8_t *psp_ram, uint32_t ram_size) {
     if (tf) {
         fclose(tf);
         remove("ra_test_trigger.flag");
-        ra_trigger_dummy();
     }
 
     /* Live PSP user RAM evaluation (0x08800000..0x0A000000 mapped at offset 0x00800000) */
