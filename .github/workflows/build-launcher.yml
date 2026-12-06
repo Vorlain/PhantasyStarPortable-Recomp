@@ -1,0 +1,21 @@
+﻿name: Build Launcher (Windows)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-launcher:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Compile Phantasy Star Portable Launcher
+        run: cmd /c build_launcher.bat
+      - name: Upload Launcher Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Phantasy-Star-Portable-Launcher
+          path: Phantasy Star Portable Launcher.exe
