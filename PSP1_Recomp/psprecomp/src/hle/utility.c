@@ -707,9 +707,147 @@ static void hle_SavedataShutdownStart(void) {
     psp_ret(0);
 }
 
+/* ---- sceUtilityOsk (PSP On-Screen Keyboard for character naming) ---- */
+static int      g_osk_status;
+static uint32_t g_osk_param;
+
+#ifdef _WIN32
+static char g_osk_buf[128];
+static int  g_osk_ok;
+
+static LRESULT CALLBACK osk_wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    if (m == WM_COMMAND) {
+        if (LOWORD(wp) == 1) {
+            GetDlgItemTextA(h, 100, g_osk_buf, sizeof g_osk_buf);
+            g_osk_ok = 1;
+            DestroyWindow(h);
+            return 0;
+        }
+        if (LOWORD(wp) == 2) { g_osk_ok = 0; DestroyWindow(h); return 0; }
+    }
+    if (m == WM_CLOSE) { g_osk_ok = 0; DestroyWindow(h); return 0; }
+    return DefWindowProcA(h, m, wp, lp);
+}
+
+static int prompt_osk_text(const char *title, const char *init_text, int max_chars, char *out, size_t cap) {
+    WNDCLASSA wc = {0};
+    wc.lpfnWndProc = osk_wnd_proc;
+    wc.hInstance = GetModuleHandleA(NULL);
+    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wc.lpszClassName = "PspRecompOskDlg";
+    RegisterClassA(&wc);
+
+    g_osk_ok = 0;
+    snprintf(g_osk_buf, sizeof g_osk_buf, "%s", init_text ? init_text : "");
+
+    RECT r = {0, 0, 340, 120};
+    GetWindowRect(GetForegroundWindow(), &r);
+    int x = r.left + ((r.right - r.left) - 340) / 2;
+    int y = r.top + ((r.bottom - r.top) - 120) / 2;
+
+    HWND dlg = CreateWindowExA(WS_EX_TOPMOST | WS_EX_DLGMODALFRAME, "PspRecompOskDlg",
+                               title && title[0] ? title : "Enter Name",
+                               WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                               x, y, 340, 120, GetForegroundWindow(), NULL, wc.hInstance, NULL);
+    HFONT f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    HWND lbl = CreateWindowExA(0, "STATIC", "Type name and press Enter:", WS_CHILD | WS_VISIBLE, 14, 12, 300, 18, dlg, NULL, wc.hInstance, NULL);
+    HWND edt = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", g_osk_buf, WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 14, 34, 304, 24, dlg, (HMENU)100, wc.hInstance, NULL);
+    HWND okb = CreateWindowExA(0, "BUTTON", "OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 152, 68, 80, 26, dlg, (HMENU)1, wc.hInstance, NULL);
+    HWND cnb = CreateWindowExA(0, "BUTTON", "Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 238, 68, 80, 26, dlg, (HMENU)2, wc.hInstance, NULL);
+    SendMessageA(lbl, WM_SETFONT, (WPARAM)f, TRUE);
+    SendMessageA(edt, WM_SETFONT, (WPARAM)f, TRUE);
+    SendMessageA(okb, WM_SETFONT, (WPARAM)f, TRUE);
+    SendMessageA(cnb, WM_SETFONT, (WPARAM)f, TRUE);
+    if (max_chars > 0) SendMessageA(edt, EM_SETLIMITTEXT, (WPARAM)max_chars, 0);
+    SetFocus(edt);
+    SendMessageA(edt, EM_SETSEL, 0, -1);
+
+    MSG msg;
+    while (IsWindow(dlg) && GetMessageA(&msg, NULL, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) { SendMessageA(dlg, WM_COMMAND, 1, 0); continue; }
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) { SendMessageA(dlg, WM_COMMAND, 2, 0); continue; }
+        if (!IsDialogMessageA(dlg, &msg)) { TranslateMessage(&msg); DispatchMessageA(&msg); }
+    }
+    if (g_osk_ok) snprintf(out, cap, "%s", g_osk_buf);
+    return g_osk_ok;
+}
+#endif
+
+static void hle_OskInitStart(void) {
+    uint32_t p = psp_arg(0);
+    if (g_osk_status != ST_NONE) { psp_ret(0x80110002u); return; }
+    g_osk_param = p;
+    int n_fields = (int)psp_read32(p + 0x30);
+    uint32_t data_ptr = psp_read32(p + 0x34);
+    int changed = 0;
+
+    if (n_fields > 0 && data_ptr) {
+        /* SceUtilityOskData layout: +0x10 result, +0x14 numChars, +0x18 desc*, +0x1C intext*, +0x20 outtextlength, +0x24 outtext* */
+        uint32_t max_chars = psp_read32(data_ptr + 0x14);
+        uint32_t desc_ptr  = psp_read32(data_ptr + 0x18);
+        uint32_t in_ptr    = psp_read32(data_ptr + 0x1C);
+        uint32_t out_len   = psp_read32(data_ptr + 0x20);
+        uint32_t out_ptr   = psp_read32(data_ptr + 0x24);
+        if (max_chars == 0 || max_chars > 64) max_chars = out_len > 1 ? out_len - 1 : 16;
+
+        char title[128] = "Character Name", init_txt[128] = {0}, typed[128] = {0};
+        if (desc_ptr) {
+            for (int i = 0; i < 60; i++) {
+                uint16_t ch = psp_read16(desc_ptr + i * 2);
+                if (!ch) break;
+                title[i] = (ch < 128) ? (char)ch : ' ';
+                title[i + 1] = '\0';
+            }
+        }
+        if (in_ptr) {
+            for (int i = 0; i < 60; i++) {
+                uint16_t ch = psp_read16(in_ptr + i * 2);
+                if (!ch) break;
+                init_txt[i] = (ch < 128) ? (char)ch : '_';
+                init_txt[i + 1] = '\0';
+            }
+        }
+#ifdef _WIN32
+        changed = prompt_osk_text(title, init_txt, (int)max_chars, typed, sizeof typed);
+#endif
+        if (out_ptr && out_len > 0) {
+            const char *src = changed ? typed : init_txt;
+            uint32_t n = (uint32_t)strlen(src);
+            if (n >= out_len) n = out_len - 1;
+            if (n > max_chars) n = max_chars;
+            for (uint32_t i = 0; i < n; i++) psp_write16(out_ptr + i * 2, (uint8_t)src[i]);
+            psp_write16(out_ptr + n * 2, 0);
+        }
+        /* SceUtilityOskResult: 0=UNCHANGED, 1=CANCELLED, 2=CHANGED */
+        psp_write32(data_ptr + 0x10, changed ? 2u : 1u);
+    }
+    psp_write32(p + 0x1C, 0);
+    g_osk_status = ST_INIT;
+    psp_ret(0);
+}
+
+static void hle_OskGetStatus(void) {
+    int s = g_osk_status;
+    if (g_osk_status == ST_INIT) g_osk_status = ST_RUNNING;
+    else if (g_osk_status == ST_RUNNING) g_osk_status = ST_FINISHED;
+    else if (g_osk_status == ST_SHUTDOWN) g_osk_status = ST_NONE;
+    psp_ret((uint32_t)s);
+}
+
+static void hle_OskUpdate(void) { psp_ret(0); }
+
+static void hle_OskShutdownStart(void) {
+    if (g_osk_status != ST_FINISHED) { psp_ret(0x80110005u); return; }
+    g_osk_status = ST_SHUTDOWN;
+    psp_ret(0);
+}
 void psp_utility_register(void) {
     psp_hle_register(0x50C4CD57, "sceUtility", "sceUtilitySavedataInitStart",     hle_SavedataInitStart);
     psp_hle_register(0x8874DBE0, "sceUtility", "sceUtilitySavedataGetStatus",     hle_SavedataGetStatus);
     psp_hle_register(0x9790B33C, "sceUtility", "sceUtilitySavedataShutdownStart", hle_SavedataShutdownStart);
     psp_hle_register(0xD4B95FFB, "sceUtility", "sceUtilitySavedataUpdate",        hle_SavedataUpdate);
+    psp_hle_register(0xF6269B82, "sceUtility", "sceUtilityOskInitStart",          hle_OskInitStart);
+    psp_hle_register(0xF3F76017, "sceUtility", "sceUtilityOskGetStatus",          hle_OskGetStatus);
+    psp_hle_register(0x4B85C861, "sceUtility", "sceUtilityOskUpdate",             hle_OskUpdate);
+    psp_hle_register(0x3D8A369A, "sceUtility", "sceUtilityOskShutdownStart",      hle_OskShutdownStart);
 }
