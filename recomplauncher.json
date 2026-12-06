@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "phantasy-star-portable-recomp",
+  "name": "Phantasy Star Portable 1 & 2",
+  "author": "Vorlain",
+  "repository": "https://github.com",
+  "platforms": {
+    "windows": {
+      "executable": "Phantasy Star Portable Launcher.exe",
+      "args": []
+    }
+  },
+  "setup": {
+    "type": "iso",
+    "required": true,
+    "prompt": "Select your Phantasy Star Portable (ULUS-10410) or Phantasy Star Portable 2 (ULUS-10529) PSP ISO file",
+    "extensions": [ ".iso" ],
+    "targets": [
+      {
+        "id": "psp1",
+        "title": "Phantasy Star Portable",
+        "serial": "ULUS-10410",
+        "executable": "PSP1_Recomp/port/build/Release/psp1.exe",
+        "save_dir": "PSP1_Recomp/GameData/ms/PSP/SAVEDATA"
+      },
+      {
+        "id": "psp2",
+        "title": "Phantasy Star Portable 2",
+        "serial": "ULUS-10529",
+        "executable": "PSP2I_Recomp/port/build/Release/psp2i.exe",
+        "save_dir": "PSP2I_Recomp/GameData/ms/PSP/SAVEDATA"
+      }
+    ]
+  },
+  "saves": {
+    "paths": [
+      "PSP1_Recomp/GameData/ms/PSP/SAVEDATA",
+      "PSP2I_Recomp/GameData/ms/PSP/SAVEDATA",
+      "launcher_config.json"
+    ]
+  },
+  "discord": {
+    "enabled": true,
+    "details": "Phantasy Star Portable 1 & 2 (PC Recomp)",
+    "state": "1080p HD • Online / Ad-Hoc Multiplayer"
+  }
+}
