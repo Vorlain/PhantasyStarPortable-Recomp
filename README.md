@@ -63,7 +63,7 @@ This compiles `Phantasy Star Portable Launcher.exe` with zero external dependenc
 ### 2. Add Your Game ISOs
 Place your legally dumped `.iso` files in the root repository folder:
 - `Phantasy Star Portable (USA).iso` (`ULUS-10410`)
-- `2340 - Phantasy Star Portable 2 (USA).iso` (`ULUS-10529`)
+- `Phantasy Star Portable 2 (USA).iso` (`ULUS-10529`)
 
 ### 3. Build & Play
 1. Launch **`Phantasy Star Portable Launcher.exe`** and select either game cover.
