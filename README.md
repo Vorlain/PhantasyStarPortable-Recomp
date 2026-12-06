@@ -92,3 +92,4 @@ Place your legally dumped `.iso` files in the root repository folder:
     ├── psprecomp/              # Allegrex MIPS recompiler & PSP OS/Ad-Hoc HLE runtime
     └── psp2i_atrac/            # ATRAC3+ audio decoding support
 ```
+
