@@ -1,6 +1,6 @@
 ﻿# Phantasy Star Portable 1 & 2 — Combined Native PC Recompilation & Unified Launcher
 
-A unified static recompilation project and native Windows WPF launcher for **Phantasy Star Portable** (`ULUS-10410`) and **Phantasy Star Portable 2 / Infinity** (`ULUS-10529`), translating original MIPS Allegrex PSP machine code into native x64 C/C++ executables powered by SDL3, OpenGL/Direct3D 11, and custom High-Level Emulation (HLE).
+A unified static recompilation project and native Windows WPF launcher for **Phantasy Star Portable** (`ULUS-10410`) and **Phantasy Star Portable 2** (`ULUS-10529`), translating original MIPS Allegrex PSP machine code into native x64 C/C++ executables powered by SDL3, OpenGL/Direct3D 11, and custom High-Level Emulation (HLE).
 
 > **Legal & Copyright Notice:** This repository contains **only original source code, build scripts, recompilation hooks, and the launcher UI**. **No copyrighted SEGA/Sony game files, `.iso` images, decrypted `BOOT.BIN`/`EBOOT.BIN` binaries, audio tracks, or artwork assets are included or distributed.** Users must supply their own legally dumped game discs.
 
@@ -38,7 +38,7 @@ A unified static recompilation project and native Windows WPF launcher for **Pha
 | Title | Primary Supported Serial (Full Hooks) | Other Recognized Regions |
 | :--- | :--- | :--- |
 | **Phantasy Star Portable** | **USA (`ULUS-10410` v1.00)** | EUR (`ULES-01218`), JPN (`ULJM-05309`) |
-| **Phantasy Star Portable 2 / Infinity** | **USA (`ULUS-10529` v1.00)** | EUR (`ULES-01439`), JPN Infinity (`NPJH-50332`) |
+| **Phantasy Star Portable 2** | **USA (`ULUS-10529` v1.00)** | EUR (`ULES-01439`), JPN Infinity (`NPJH-50332`) |
 
 ---
 
@@ -87,9 +87,10 @@ Place your legally dumped `.iso` files in the root repository folder:
 ├── PSP1_Recomp/                # Phantasy Star Portable (ULUS-10410) recompilation port & HLE
 │   ├── port/                   # CMakeLists, hooks_psp1.txt, SDL3/OpenH264/WAMR host layer
 │   └── psprecomp/              # Allegrex MIPS recompiler & PSP OS/Ad-Hoc HLE runtime
-└── PSP2I_Recomp/               # Phantasy Star Portable 2 / Infinity recompilation port & HLE
+└── PSP2I_Recomp/               # Phantasy Star Portable 2 recompilation port & HLE
     ├── port/                   # CMakeLists, hooks_us.txt, adhoc_link.c, host drivers
     ├── psprecomp/              # Allegrex MIPS recompiler & PSP OS/Ad-Hoc HLE runtime
     └── psp2i_atrac/            # ATRAC3+ audio decoding support
 ```
+
 
