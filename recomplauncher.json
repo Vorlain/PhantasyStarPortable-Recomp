@@ -1,5 +1,6 @@
-{
+﻿{
   "name": "Phantasy Star Portable 1 & 2",
+  "version": "1.1.3",
   "start": {
     "program": ["Phantasy Star Portable Launcher.exe"]
   },
@@ -11,6 +12,8 @@
   "saves": [
     "{install}/PSP1_Recomp/GameData/ms/PSP/SAVEDATA",
     "{install}/PSP2I_Recomp/GameData/ms/PSP/SAVEDATA",
+    "{install}/PSP1_Recomp/port/build/Release/GameData/ms/PSP/SAVEDATA",
+    "{install}/PSP2I_Recomp/port/build/Release/GameData/ms/PSP/SAVEDATA",
     "{install}/launcher_config.json"
   ]
 }
