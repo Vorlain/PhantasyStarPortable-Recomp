@@ -19,3 +19,9 @@ launcher_config.json
 PSP1_Recomp/port/gen/
 PSP2I_Recomp/port/gen/
 launcher_art/*.png
+*.log
+*_log.txt
+psp1_us_extracted/
+**/build/
+**/logs/
+**/dumps/
