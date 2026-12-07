@@ -405,9 +405,47 @@ static void hle_GetCharGlyphImage(void) {
     psp_ret(0);
 }
 
+static void hle_GetCharGlyphImage_Clip(void) {
+    open_font *f = font_arg(psp_arg(0));
+    const uint32_t code = psp_arg(1), img = psp_arg(2);
+    const int cx0 = (int32_t)psp_arg(3), cy0 = (int32_t)psp_arg(4);
+    const int cw = (int32_t)psp_arg(5), ch = (int32_t)psp_arg(6);
+    if (!f || !img) { psp_ret(ERR_FONT_INVALID_PARAMETER); return; }
+    const int fmt = (int)psp_read32(img);
+    const int x0 = (int32_t)psp_read32(img + 4) >> 6, y0 = (int32_t)psp_read32(img + 8) >> 6;
+    const int bw = psp_read16(img + 12), bh = psp_read16(img + 14);
+    const uint32_t bpl = psp_read16(img + 16), buf = psp_read32(img + 20);
+    psp_pgf_glyph g;
+    uint32_t found;
+    if (find_glyph(f, code, &g, &found) != 0 || g.w <= 0 || g.h <= 0) { psp_ret(0); return; }
+    uint8_t *px = glyph_pixels(f, found, &g);
+    if (!px) { psp_ret(0); return; }
+    int x_min = cx0 > 0 ? cx0 : 0;
+    int y_min = cy0 > 0 ? cy0 : 0;
+    int x_max = (cw > 0 && cx0 + cw < bw) ? cx0 + cw : bw;
+    int y_max = (ch > 0 && cy0 + ch < bh) ? cy0 + ch : bh;
+    for (int y = 0; y < g.h; y++) {
+        const int yy = y0 + y;
+        if (yy < y_min || yy >= y_max) continue;
+        for (int x = 0; x < g.w; x++) {
+            const int xx = x0 + x, v = px[y * g.w + x];
+            if (xx < x_min || xx >= x_max || !v) continue;
+            put_pixel(buf, bpl, fmt, xx, yy, v);
+        }
+    }
+    free(px);
+    psp_ret(0);
+}
+
+static void hle_FontClose(void) { psp_ret(0); }
+static void hle_FontDoneLib(void) { psp_ret(0); }
+
 void psp_font_register(void) {
     psp_hle_register(0x67F17ED7, "sceLibFont", "sceFontNewLib",            hle_NewLib);
     psp_hle_register(0xA834319D, "sceLibFont", "sceFontOpen",              hle_Open);
     psp_hle_register(0xDCC80C2F, "sceLibFont", "sceFontGetCharInfo",       hle_GetCharInfo);
-    psp_hle_register(0x980F4895, "sceLibFont", "sceFontGetCharGlyphImage", hle_GetCharGlyphImage);
+    psp_hle_register(0x980F4895, "sceLibFont", "sceFontGetCharGlyphImage",      hle_GetCharGlyphImage);
+    psp_hle_register(0x0DA7535E, "sceLibFont", "sceFontGetCharGlyphImage_Clip", hle_GetCharGlyphImage_Clip);
+    psp_hle_register(0xBC75D85B, "sceLibFont", "sceFontClose",                  hle_FontClose);
+    psp_hle_register(0x27F6E642, "sceLibFont", "sceFontDoneLib",                hle_FontDoneLib);
 }
