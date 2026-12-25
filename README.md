@@ -93,4 +93,5 @@ Place your legally dumped `.iso` files in the root repository folder:
     └── psp2i_atrac/            # ATRAC3+ audio decoding support
 ```
 
-
+## Support
+[![PayPal](https://shields.io)](https://paypal.me/DurstTerr)
