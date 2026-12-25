@@ -1,3 +1,5 @@
+[![PayPal](https://shields.io)](https://paypal.me/DurstTerr)
+
 ﻿# Phantasy Star Portable 1 & 2 — Combined Native PC Recompilation & Unified Launcher
 
 A unified static recompilation project and native Windows WPF launcher for **Phantasy Star Portable** (`ULUS-10410`) and **Phantasy Star Portable 2** (`ULUS-10529`), translating original MIPS Allegrex PSP machine code into native x64 C/C++ executables powered by SDL3, OpenGL/Direct3D 11, and custom High-Level Emulation (HLE).
@@ -92,6 +94,3 @@ Place your legally dumped `.iso` files in the root repository folder:
     ├── psprecomp/              # Allegrex MIPS recompiler & PSP OS/Ad-Hoc HLE runtime
     └── psp2i_atrac/            # ATRAC3+ audio decoding support
 ```
-
-## Support
-[![PayPal](https://shields.io)](https://paypal.me/DurstTerr)
